@@ -28,13 +28,13 @@
 | DAT-05 | P0 | FR-04 Data Preparation | S2 | Bilingual EN/KM transform commands & malicious cell instruction neutralization | DAT-T11, DAT-T12 | VERIFIED_MOCK_CONTRACT (`tests/g1-dp00-data-preparation.test.ts`) |
 | DAT-06 | P0 | FR-04 Data Preparation | S2 | Certification gating, historical versioning, tenant isolation & 1M-row bounded DuckDB spill | DAT-T14, DAT-T15, DAT-T16, DAT-T17, DAT-T18 | VERIFIED_LOCAL (`tests/g1-dp00-data-preparation.test.ts`, `tests/tf04-duckdb-1m-and-stats.test.ts`) |
 | ANA-01 | P0 | FR-05 Business Analysis | S2 | Certified FIN-POL-V1 exact BigInt minor-unit financial metrics & ratio-of-totals | ANA-T01, ANA-T02, ANA-T03, ANA-T04, ANA-T08, ANA-T09 | VERIFIED_LOCAL (`tests/g1-an00-analytics-feasibility.test.ts`) |
-| ANA-02 | P0 | FR-05 Business Analysis | S2 | Granularity-safe budget vs actual, FYTD calendar, partial periods & descriptive statistics | ANA-T05, ANA-T06, ANA-T07, ANA-T10, RC-T02 | VERIFIED_LOCAL (`tests/g1-an00-analytics-feasibility.test.ts`, `tests/tf04-duckdb-1m-and-stats.test.ts`, `tests/v14-rc00-consolidation-and-tf01.test.ts`) |
+| ANA-02 | P0 | FR-05 Business Analysis | S2 | Granularity-safe budget vs actual, FYTD calendar, partial periods & descriptive statistics | ANA-T05, ANA-T06, ANA-T07, ANA-T10, RC-T02 | VERIFIED_LOCAL (`tests/g1-an00-analytics-feasibility.test.ts`, `tests/tf04-duckdb-1m-and-stats.test.ts`, `tests/data-analysis-explorer.test.ts`, `tests/v14-rc00-consolidation-and-tf01.test.ts`) |
 | ANA-03 | P0 | FR-05 Business Analysis | S2 | Versioned metrics, bilingual analytical commands, tenant isolation & cross-studio parity | ANA-T11, ANA-T12, ANA-T13, ANA-T14, ANA-T15, ANA-T16, ANA-T17, ANA-T18 | VERIFIED_LOCAL (`tests/g1-an00-analytics-feasibility.test.ts`) |
 | ANA-04 | P1 | FR-05 Business Analysis | P1 | Advanced relationship modeling, external connectors, scenario isolation & held-out forecasting | RC-P1-03 | PLANNED_P1 (Contract & gate verified in `tests/v14-rc00-consolidation-and-tf01.test.ts`) |
 | PPT-01 | P0 | FR-06 Presentation Studio | S3 | Multi-slide structured deck model, geometry, native charts, Khmer layout & PPTX/PDF export | PPT-T01, PPT-T02, PPT-T03, PPT-T05, PPT-T06, PPT-T07, PPT-T08, PPT-T09, PPT-T10, PPT-T13, NFR-T35 | PARTIAL_FEASIBILITY (`tests/g1-ps00-presentation-feasibility.test.ts`; PowerPoint desktop open `PPT-T06`/`NFR-T35` blocked external `TF-05`) |
 | PPT-02 | P0 | FR-06 Presentation Studio | S3 | Corporate themes, speaker notes disclosure controls, bilingual translation & linked refresh | PPT-T04, PPT-T11, PPT-T12, PPT-T14, PPT-T15, PPT-T16, PPT-T17, PPT-T18, PPT-T19, PPT-T20, RC-T03 | VERIFIED_LOCAL (`tests/g1-ps00-presentation-feasibility.test.ts`, `tests/v14-rc00-consolidation-and-tf01.test.ts`) |
 | PPT-03 | P0 | FR-06 Presentation Studio | S3 | Accessible full-screen slide delivery order & keyboard navigation controls | RC-T04 | VERIFIED_LOCAL (`tests/v14-rc00-consolidation-and-tf01.test.ts`; browser visual QA pending `S3`) |
-| BI-01 | P0 | FR-07 Intelligence Studio | S3 | Editable dashboards, certified KPIs/charts, scoped filters, cross-filtering & drill-through | BI-T01, BI-T02, BI-T03, BI-T04, BI-T05, BI-T06, BI-T07, BI-T08, BI-T09, BI-T10, BI-T11, BI-T12 | VERIFIED_LOCAL (`tests/g1-bi00-intelligence-feasibility.test.ts`) |
+| BI-01 | P0 | FR-07 Intelligence Studio | S3 | Editable dashboards, certified KPIs/charts, scoped filters, cross-filtering & drill-through | BI-T01, BI-T02, BI-T03, BI-T04, BI-T05, BI-T06, BI-T07, BI-T08, BI-T09, BI-T10, BI-T11, BI-T12 | VERIFIED_LOCAL (`tests/g1-bi00-intelligence-feasibility.test.ts`, `tests/power-bi-dashboard-diagrams.test.ts`) |
 | BI-02 | P0 | FR-07 Intelligence Studio | S3 | Bilingual Khmer dashboards, role/cache/snapshot security, race guard & sanitized exports | BI-T13, BI-T14, BI-T15, BI-T16, BI-T17, BI-T18, BI-T19, BI-T20, BI-T21, BI-T22, BI-T23, BI-T24, BI-T25, BI-T26, BI-T27, BI-T28 | VERIFIED_LOCAL (`tests/g1-bi00-intelligence-feasibility.test.ts`) |
 | BI-03 | P0 | FR-07 Intelligence Studio | S3 | Dashboard-to-presentation parity, AI-outage continuity, keyboard/a11y & bounded queries (+ P1 hooks) | BI-T29, BI-T30, BI-T31, BI-T32, BI-T33, BI-T34, X-VIS-01, X-VIS-02, X-VIS-03, X-VIS-04, X-VIS-05, X-VIS-06, X-VIS-07, X-VIS-08 | VERIFIED_LOCAL (`tests/g1-bi00-intelligence-feasibility.test.ts`; P1 alerts/schedules `BI-T33`/`BI-T34` gated) |
 | INT-01 | P0 | FR-08 Cross-Module Integration | S3 | Shared metric/table/chart linking with stable resource IDs & identical cross-studio values | INT-T01, INT-T02, INT-T03, INT-T04, INT-T05, INT-T06, INT-T07 | VERIFIED_LOCAL (`tests/g1-xi00-cross-module-integration.test.ts`) |
@@ -369,8 +369,8 @@ Every one of the **313 canonical test IDs** defined in V1.4 (Parts A/B + Appendi
 ### 2.12 Non-Functional & Quality Engineering (`NFR-T01..NFR-T40` — 40 tests)
 | Test ID | Parent ID | Status | Primary Evidence Suite |
 | :--- | :--- | :--- | :--- |
-| NFR-T01 | NFR-01 | BLOCKED_EXTERNAL | Staging load environment required (`TF-11`) |
-| NFR-T02 | NFR-01 | BLOCKED_EXTERNAL | Staging load environment required (`TF-11`) |
+| NFR-T01 | NFR-01 | BLOCKED_EXTERNAL | Staging load topology & ramp/soak readiness checklist prepared in `documentation/DEVOPS_RUNBOOK.md`; live multi-user staging execution remains blocked (`TF-11`) |
+| NFR-T02 | NFR-01 | BLOCKED_EXTERNAL | Multi-replica staging concurrency & pool-bound load readiness checklist prepared in `documentation/DEVOPS_RUNBOOK.md`; live staging execution remains blocked (`TF-11`) |
 | NFR-T03 | NFR-01 | VERIFIED_LOCAL | `tests/stress-load-benchmarks.test.ts` |
 | NFR-T04 | NFR-01 | VERIFIED_LOCAL | `tests/tf04-duckdb-1m-and-stats.test.ts` (`1,000,000` rows in `580.8 ms`, `memory_limit='256MB'`) |
 | NFR-T05 | NFR-01 | VERIFIED_LOCAL | `tests/g1-an00-analytics-feasibility.test.ts`, `tests/g1-bi00-intelligence-feasibility.test.ts` |
@@ -382,12 +382,12 @@ Every one of the **313 canonical test IDs** defined in V1.4 (Parts A/B + Appendi
 | NFR-T11 | NFR-02 | VERIFIED_LOCAL | `tests/v13-pa00-platform-admin.test.ts` (`PLT-T27`), `tests/v13-integrated-golden-governance.test.ts` (`GOV-T08`) |
 | NFR-T12 | NFR-02 | VERIFIED_LOCAL | `tests/v13-pa00-platform-admin.test.ts` (`PLT-T28`), `tests/v13-aic00-ai-intelligence-core.test.ts` (`AI-T19`) |
 | NFR-T13 | NFR-02 | VERIFIED_LOCAL | `tests/v13-aic00-ai-intelligence-core.test.ts` (`AI-T18`), `tests/v13-vi00-voice-intelligence.test.ts` (`VOC-T21`) |
-| NFR-T14 | NFR-02 | BLOCKED_EXTERNAL | Multi-node cloud HA / failover cluster required (`TF-11`) |
+| NFR-T14 | NFR-02 | BLOCKED_EXTERNAL | Multi-AZ PG16 HA standby promotion & fenced-job failover readiness checklist prepared in `documentation/DEVOPS_RUNBOOK.md`; live multi-node cluster execution remains blocked (`TF-11`) |
 | NFR-T15 | NFR-02 | VERIFIED_LOCAL | `tests/v13-pa00-platform-admin.test.ts` (`PLT-T35`), `tests/v13-integrated-golden-governance.test.ts` (`GOV-T08`) |
 | NFR-T16 | NFR-02 | VERIFIED_LOCAL | `tests/v13-pa00-platform-admin.test.ts` (`PLT-T15`, `PLT-T17`) |
-| NFR-T17 | NFR-02 | BLOCKED_EXTERNAL | Cloud multi-AZ failover drill required (`TF-11`) |
+| NFR-T17 | NFR-02 | BLOCKED_EXTERNAL | Cloud multi-AZ failover, `SIGTERM` drain & RPO/RTO drill readiness checklist prepared in `documentation/DEVOPS_RUNBOOK.md`; live failover execution remains blocked (`TF-11`) |
 | NFR-T18 | NFR-02 | VERIFIED_LOCAL | `tests/v13-aic00-ai-intelligence-core.test.ts` (`AI-T28`), `tests/v13-vi00-voice-intelligence.test.ts` (`VOC-T30`) |
-| NFR-T19 | NFR-02 | BLOCKED_EXTERNAL | Staging telemetry/alerting stack required (`TF-11`) |
+| NFR-T19 | NFR-02 | BLOCKED_EXTERNAL | Local observability & UX telemetry baseline verified (`GET /api/metrics?format=prometheus`, `tests/ux-telemetry-routes.test.ts`, `tests/ux-telemetry-client-and-ui.test.tsx`) + staging alerting runbook prepared in `documentation/DEVOPS_RUNBOOK.md`; cloud staging alerting remains blocked (`TF-11`) |
 | NFR-T20 | NFR-02 | VERIFIED_LOCAL | `tests/v13-pa00-platform-admin.test.ts` (`PLT-T36`) |
 | NFR-T21 | NFR-03 | VERIFIED_LOCAL | `tests/v13-pa00-platform-admin.test.ts` (`PLT-T07`, `PLT-T08`, `PLT-T09`, live PG16) |
 | NFR-T22 | NFR-03 | VERIFIED_LOCAL | `tests/v13-pa00-platform-admin.test.ts` (`PLT-T10`, `PLT-T11`, `PLT-T14`) |
@@ -397,7 +397,7 @@ Every one of the **313 canonical test IDs** defined in V1.4 (Parts A/B + Appendi
 | NFR-T26 | NFR-03 | VERIFIED_LOCAL | `tests/v13-aic00-ai-intelligence-core.test.ts` (`AI-T17`), `tests/v13-vi00-voice-intelligence.test.ts` (`VOC-T20`, `VOC-T26`) |
 | NFR-T27 | NFR-03 | VERIFIED_LOCAL | `tests/v13-pa00-platform-admin.test.ts` (`PLT-T34`), `tests/v13-aic00-ai-intelligence-core.test.ts` (`AI-T23`) |
 | NFR-T28 | NFR-03 | VERIFIED_LOCAL | `tests/frontend-workspace.test.tsx`, `tests/v14-rc00-consolidation-and-tf01.test.ts` (`RC-T04`) |
-| NFR-T29 | NFR-03 | BLOCKED_EXTERNAL | Independent external penetration test & threat review required (`TF-11`) |
+| NFR-T29 | NFR-03 | BLOCKED_EXTERNAL | External penetration test scope & rules of engagement prepared in `documentation/SECURITY_AUDIT_REPORT.md`; independent external pentest & threat review remain blocked (`TF-11`) |
 | NFR-T30 | NFR-03 | BLOCKED_EXTERNAL | Live bilingual LLM benchmark with external provider authorization (`TF-08`) |
 | NFR-T31 | NFR-03 | BLOCKED_EXTERNAL | Consented native Khmer/English human speech audio corpus required (`TF-09`) |
 | NFR-T32 | NFR-04 | VERIFIED_LOCAL | `tests/v13-pa00-platform-admin.test.ts` (`PLT-T30`, `PLT-T32`) |
@@ -406,7 +406,7 @@ Every one of the **313 canonical test IDs** defined in V1.4 (Parts A/B + Appendi
 | NFR-T35 | NFR-04 | BLOCKED_EXTERNAL | Microsoft PowerPoint desktop reference round-trip required (`TF-05`) |
 | NFR-T36 | NFR-04 | VERIFIED_LOCAL | `tests/d1-docx-pdf-roundtrip.test.ts`, `tests/g1-ps00-presentation-feasibility.test.ts` |
 | NFR-T37 | NFR-04 | VERIFIED_LOCAL | `scripts/generate-sbom.mjs`, `scripts/check-licenses.mjs`, `scripts/check-hygiene.mjs` (`TF-11`) |
-| NFR-T38 | NFR-04 | VERIFIED_LOCAL | `tests/v13-aic00-ai-intelligence-core.test.ts` (`AI-T24`), `npm audit --omit=dev --audit-level=high` |
+| NFR-T38 | NFR-04 | VERIFIED_LOCAL | `tests/v13-aic00-ai-intelligence-core.test.ts` (`AI-T24`), `npm audit --omit=dev --audit-level=high` exits `0` (`0` high/critical; `2` tracked moderate transitive `uuid <11.1.1` `GHSA-w5hq-g745-h8pq` advisories via `exceljs@4.4.0` documented in `documentation/RISK_REGISTER.md` `R-11`) |
 | NFR-T39 | NFR-04 | PARTIAL_FEASIBILITY | `tests/v13-pa00-platform-admin.test.ts` (`PLT-T35`, `PLT-T36`); live paging/postmortem drill pending staging (`TF-11`) |
 | NFR-T40 | NFR-04 | VERIFIED_LOCAL | `tests/v13-integrated-golden-governance.test.ts` (`GOV-T02`, `GOV-T08`) |
 
@@ -418,7 +418,7 @@ Every one of the **313 canonical test IDs** defined in V1.4 (Parts A/B + Appendi
 | E2E-03 | INT-03 | VERIFIED_LOCAL | `tests/v13-integrated-golden-governance.test.ts` (`GOV-T03`, `GOV-T04`) |
 | E2E-04 | INT-03 | VERIFIED_LOCAL | `tests/v13-integrated-golden-governance.test.ts` (`GOV-T05`, `GOV-T06`) |
 | E2E-05 | INT-03 | VERIFIED_LOCAL | `tests/v13-integrated-golden-governance.test.ts` (`GOV-T07`, `GOV-T08`) |
-| E2E-06 | INT-03 | BLOCKED_EXTERNAL | Full production-like live LLM + live EN/KM ASR + desktop Office E2E release drill (`TF-10`) |
+| E2E-06 | INT-03 | BLOCKED_EXTERNAL | Live production-like `E2E-06` release drill checklist prepared in `documentation/DEVOPS_RUNBOOK.md`; live LLM, EN/KM ASR & desktop Office execution remains blocked (`TF-10`) |
 | RC-T01 | DAT-02 | VERIFIED_LOCAL | `tests/v14-rc00-consolidation-and-tf01.test.ts` |
 | RC-T02 | ANA-02 | VERIFIED_LOCAL | `tests/v14-rc00-consolidation-and-tf01.test.ts`, `tests/tf04-duckdb-1m-and-stats.test.ts` |
 | RC-T03 | PPT-02 | VERIFIED_LOCAL | `tests/v14-rc00-consolidation-and-tf01.test.ts` |
