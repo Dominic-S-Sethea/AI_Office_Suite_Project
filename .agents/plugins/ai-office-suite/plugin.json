@@ -1,0 +1,12 @@
+{
+  "name": "ai-office-suite",
+  "displayName": "AI Office Suite (Read-Only Pilot MCP)",
+  "description": "Connects Antigravity to the local read-only AI Office Suite MCP gateway (documents, outlines, version diffs, search, export readiness, and workspace summary).",
+  "version": "0.1.0",
+  "disabled": true,
+  "suggestedPrompts": [
+    "Call get_workspace_summary and list_documents to summarize active documents in this AI Office Suite workspace.",
+    "Inspect a document with get_document_outline and list_document_versions, then compare recent revisions via diff_document_versions.",
+    "Search bilingual English and Khmer content with search_documents_content and check DOCX/PDF readiness with check_document_export_readiness."
+  ]
+}

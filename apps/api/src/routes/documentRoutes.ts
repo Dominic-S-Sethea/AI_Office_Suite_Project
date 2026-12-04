@@ -1,21 +1,34 @@
 import type { Express, Request } from "express";
 import type { ActorContext } from "@ai-office-suite/shared-contracts";
-import { computeDocumentRevisionDiff } from "@ai-office-suite/document-engine";
+import {
+  buildDocumentFromTemplate,
+  computeDocumentRevisionDiff,
+  CORPORATE_DOCUMENT_TEMPLATES,
+  getDocumentTemplateSummary,
+} from "@ai-office-suite/document-engine";
 import {
   createDocumentSchema,
   importDocxRequestSchema,
   listDocumentsQuerySchema,
+  paginationQuerySchema,
+  restoreVersionRequestSchema,
   updateDocumentSchema,
 } from "@ai-office-suite/validation";
-import type { DocumentGateway } from "../documentGateway.ts";
+import type { CreateDocumentGatewayInput, DocumentGateway } from "../documentGateway.ts";
 
 const MAX_PG_INT32 = 2_147_483_647;
+const MAX_DOCX_IMPORT_BYTES = 10 * 1024 * 1024;
+const SAFE_DOCUMENT_ID_PARAM = /^[^\s/\\]{1,160}$/;
 
 export function parseStrictRevisionParam(raw: string): number | null {
   if (!/^\d{1,10}$/.test(raw)) return null;
   const n = Number(raw);
   if (!Number.isSafeInteger(n) || n < 1 || n > MAX_PG_INT32) return null;
   return n;
+}
+
+export function isValidDocumentIdParam(raw: string): boolean {
+  return SAFE_DOCUMENT_ID_PARAM.test(raw) && !raw.includes("..");
 }
 
 export function safeDownloadFilename(raw: string): string {
@@ -37,6 +50,14 @@ export interface DocumentRoutesDeps {
 export function registerDocumentRoutes(app: Express, deps: DocumentRoutesDeps): void {
   const { gateway, getActor, pdfExportGate } = deps;
 
+  app.param("id", (_req, res, next, idValue: string) => {
+    if (!isValidDocumentIdParam(idValue)) {
+      res.status(400).json({ error: "Invalid document id parameter", code: "INVALID_DOCUMENT_ID" });
+      return;
+    }
+    next();
+  });
+
   app.get("/api/documents", async (req, res, next) => {
     try {
       const actor = getActor(req);
@@ -52,6 +73,15 @@ export function registerDocumentRoutes(app: Express, deps: DocumentRoutesDeps): 
     }
   });
 
+  app.get("/api/documents/templates", (req, res, next) => {
+    try {
+      getActor(req);
+      res.json({ templates: CORPORATE_DOCUMENT_TEMPLATES });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   app.post("/api/documents", async (req, res, next) => {
     try {
       const actor = getActor(req);
@@ -60,7 +90,44 @@ export function registerDocumentRoutes(app: Express, deps: DocumentRoutesDeps): 
         res.status(400).json({ error: "Invalid document payload", code: "VALIDATION_ERROR", issues: parsed.error.issues });
         return;
       }
-      const created = await gateway.createDocument(actor, parsed.data);
+      const rawBody = (req.body && typeof req.body === "object" ? req.body : {}) as Record<string, unknown>;
+      const explicitLanguage = typeof rawBody.language === "string" ? parsed.data.language : undefined;
+
+      let gatewayInput: CreateDocumentGatewayInput = {
+        title: parsed.data.title ?? "Untitled Document",
+        language: parsed.data.language,
+        ...(parsed.data.layout ? { layout: parsed.data.layout } : {}),
+        ...(parsed.data.blocks ? { blocks: parsed.data.blocks } : {}),
+      };
+
+      if (parsed.data.templateId) {
+        if (!getDocumentTemplateSummary(parsed.data.templateId)) {
+          res.status(400).json({
+            error: `Unknown document template '${parsed.data.templateId}'.`,
+            code: "UNKNOWN_TEMPLATE_ID",
+          });
+          return;
+        }
+        const templated = buildDocumentFromTemplate(parsed.data.templateId, {
+          tenantId: actor.tenantId,
+          workspaceId: actor.workspaceId,
+          ...(parsed.data.title ? { title: parsed.data.title } : {}),
+          ...(explicitLanguage ? { language: explicitLanguage } : {}),
+          ...(parsed.data.layout ? { layout: parsed.data.layout } : {}),
+          createdBy: actor.userId,
+        });
+        gatewayInput = {
+          title: templated.title,
+          language: templated.language,
+          layout: templated.layout,
+          blocks:
+            parsed.data.blocks && parsed.data.blocks.length > 0
+              ? parsed.data.blocks
+              : templated.blocks,
+        };
+      }
+
+      const created = await gateway.createDocument(actor, gatewayInput);
       res.status(201).json({ document: created });
     } catch (err) {
       next(err);
@@ -86,6 +153,13 @@ export function registerDocumentRoutes(app: Express, deps: DocumentRoutesDeps): 
         return;
       }
       const buffer = Buffer.from(parsed.data.contentBase64, "base64");
+      if (buffer.byteLength > MAX_DOCX_IMPORT_BYTES) {
+        res.status(413).json({
+          error: "Decoded DOCX exceeds 10 MB maximum upload size.",
+          code: "PAYLOAD_TOO_LARGE",
+        });
+        return;
+      }
       const imported = await gateway.importDocx(actor, parsed.data.filename, buffer);
       res.status(201).json(imported);
     } catch (err) {
@@ -121,8 +195,17 @@ export function registerDocumentRoutes(app: Express, deps: DocumentRoutesDeps): 
   app.get("/api/documents/:id/versions", async (req, res, next) => {
     try {
       const actor = getActor(req);
-      const versions = await gateway.listVersions(actor, req.params.id);
-      res.json({ versions });
+      const parsed = paginationQuerySchema.safeParse(req.query);
+      if (!parsed.success) {
+        res.status(400).json({ error: "Invalid pagination query", code: "VALIDATION_ERROR", details: parsed.error.flatten() });
+        return;
+      }
+      const page = await gateway.listVersionsPage(actor, req.params.id, {
+        ...(typeof parsed.data.limit === "number" ? { limit: parsed.data.limit } : {}),
+        ...(typeof parsed.data.offset === "number" ? { offset: parsed.data.offset } : {}),
+        ...(parsed.data.order ? { order: parsed.data.order } : {}),
+      });
+      res.json(page);
     } catch (err) {
       next(err);
     }
@@ -157,7 +240,19 @@ export function registerDocumentRoutes(app: Express, deps: DocumentRoutesDeps): 
         res.status(400).json({ error: "Invalid revision number (must be integer 1..2147483647)", code: "VALIDATION_ERROR" });
         return;
       }
-      const restored = await gateway.restoreVersion(actor, req.params.id, rev);
+      const bodyParsed = restoreVersionRequestSchema.safeParse(req.body ?? {});
+      if (!bodyParsed.success) {
+        res.status(400).json({ error: "Invalid restore request body", code: "VALIDATION_ERROR", details: bodyParsed.error.flatten() });
+        return;
+      }
+      const restored = await gateway.restoreVersion(
+        actor,
+        req.params.id,
+        rev,
+        typeof bodyParsed.data.expectedRevision === "number"
+          ? { expectedRevision: bodyParsed.data.expectedRevision }
+          : undefined,
+      );
       res.json({ document: restored });
     } catch (err) {
       next(err);
@@ -207,8 +302,16 @@ export function registerDocumentRoutes(app: Express, deps: DocumentRoutesDeps): 
   app.get("/api/documents/:id/audit", async (req, res, next) => {
     try {
       const actor = getActor(req);
-      const events = await gateway.listAuditEvents(actor, req.params.id);
-      res.json({ events });
+      const parsed = paginationQuerySchema.safeParse(req.query);
+      if (!parsed.success) {
+        res.status(400).json({ error: "Invalid pagination query", code: "VALIDATION_ERROR", details: parsed.error.flatten() });
+        return;
+      }
+      const page = await gateway.listAuditEventsPage(actor, req.params.id, {
+        ...(typeof parsed.data.limit === "number" ? { limit: parsed.data.limit } : {}),
+        ...(typeof parsed.data.offset === "number" ? { offset: parsed.data.offset } : {}),
+      });
+      res.json(page);
     } catch (err) {
       next(err);
     }

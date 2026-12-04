@@ -1,0 +1,14 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true
+  },
+  "include": [
+    "src/**/*.ts",
+    "../../packages/*/src/**/*.ts",
+    "../../platform/*/src/**/*.ts",
+    "../../engines/document/src/**/*.ts",
+    "../../modules/documents/src/**/*.ts",
+    "../../modules/ai/src/**/*.ts"
+  ]
+}

@@ -12,6 +12,8 @@
     "@ai-office-suite/authorization": "*",
     "@ai-office-suite/audit": "*",
     "@ai-office-suite/document-engine": "*",
-    "@ai-office-suite/documents-module": "*"
+    "@ai-office-suite/documents-module": "*",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.0.0"
   }
 }

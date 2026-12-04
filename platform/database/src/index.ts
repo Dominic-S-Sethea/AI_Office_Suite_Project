@@ -5,3 +5,6 @@ export * from "./documentRepository.ts";
 export * from "./localDataMigrator.ts";
 export * from "./paSchema.ts";
 export * from "./governanceRepository.ts";
+export * from "./mcpOAuthSchema.ts";
+export * from "./uiPlatformSchema.ts";
+export * from "./uxTelemetrySchema.ts";

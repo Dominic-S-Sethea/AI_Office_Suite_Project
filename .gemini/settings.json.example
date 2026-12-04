@@ -1,0 +1,26 @@
+{
+  "$comment": "Template only: merge relevant entries into ~/.gemini/settings.json only after reviewing security controls. Keep trust=false and read-only tools.",
+  "mcpServers": {
+    "ai_office_suite_mcp": {
+      "httpUrl": "http://127.0.0.1:8788/mcp",
+      "trust": false,
+      "includeTools": [
+        "list_documents",
+        "get_document",
+        "get_document_outline",
+        "list_document_versions",
+        "diff_document_versions",
+        "search_documents_content",
+        "get_workspace_summary",
+        "check_document_export_readiness"
+      ],
+      "oauth": {
+        "enabled": true,
+        "scopes": [
+          "documents:read",
+          "workspace:read"
+        ]
+      }
+    }
+  }
+}

@@ -32,6 +32,7 @@ services:
     environment:
       NODE_ENV: production
       DATABASE_URL: postgres://${POSTGRES_USER:-aios_admin}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-aios_suite}
+      PG_SSL_MODE: ${PG_SSL_MODE:-disable}
       POSTGRES_APP_USER: ${POSTGRES_APP_USER:-aios_app}
       POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:?Set a strong >=12-char POSTGRES_APP_PASSWORD in .env}
     cap_drop:
@@ -46,6 +47,32 @@ services:
     networks:
       - aios_internal
 
+  workers:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.workers
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: 4200
+      WORKER_TIMEOUT_MS: ${WORKER_TIMEOUT_MS:-30000}
+      WORKER_MAX_OLD_SPACE_MB: ${WORKER_MAX_OLD_SPACE_MB:-256}
+      MAX_CONCURRENT_WORKER_JOBS: ${MAX_CONCURRENT_WORKER_JOBS:-4}
+      CHROMIUM_NO_SANDBOX: ${CHROMIUM_NO_SANDBOX:-false}
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m,nosuid
+    mem_limit: 512m
+    cpus: "1.0"
+    pids_limit: 128
+    networks:
+      - aios_internal
+
   api:
     build:
       context: .
@@ -54,6 +81,8 @@ services:
     depends_on:
       migrate:
         condition: service_completed_successfully
+      workers:
+        condition: service_healthy
     environment:
       NODE_ENV: production
       AUTH_MODE: jwt-pg
@@ -63,16 +92,25 @@ services:
       DATABASE_URL: postgres://${POSTGRES_APP_USER:-aios_app}:${POSTGRES_APP_PASSWORD:?Set a strong >=12-char POSTGRES_APP_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-aios_suite}
       REQUIRE_NON_SUPERUSER_DB: "true"
       JWT_SECRET: ${JWT_SECRET:?Set a strong >=32-char JWT_SECRET in .env}
-      PII_PSEUDONYMIZATION_KEY: ${PII_PSEUDONYMIZATION_KEY:-}
-      AI_PROPOSAL_SIGNING_SECRET: ${AI_PROPOSAL_SIGNING_SECRET:-}
+      PII_PSEUDONYMIZATION_KEY: ${PII_PSEUDONYMIZATION_KEY:?Set a strong >=32-char PII_PSEUDONYMIZATION_KEY in .env}
+      AI_PROPOSAL_SIGNING_SECRET: ${AI_PROPOSAL_SIGNING_SECRET:?Set a strong >=32-char AI_PROPOSAL_SIGNING_SECRET in .env}
       CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:8080,http://127.0.0.1:8080}
       AUTO_MIGRATE_ON_START: "false"
       PG_POOL_MAX: ${PG_POOL_MAX:-10}
       PG_STATEMENT_TIMEOUT_MS: ${PG_STATEMENT_TIMEOUT_MS:-15000}
       PG_SSL_MODE: ${PG_SSL_MODE:-disable}
+      RATE_LIMIT_STORE: ${RATE_LIMIT_STORE:-postgres}
+      ISOLATED_PARSER_WORKERS: ${ISOLATED_PARSER_WORKERS:-true}
+      PARSER_WORKER_URL: ${PARSER_WORKER_URL:-http://workers:4200}
+      WORKER_TIMEOUT_MS: ${WORKER_TIMEOUT_MS:-30000}
+      WORKER_MAX_OLD_SPACE_MB: ${WORKER_MAX_OLD_SPACE_MB:-256}
       MAX_CONCURRENT_PDF_EXPORTS: ${MAX_CONCURRENT_PDF_EXPORTS:-2}
       MAX_CONCURRENT_DATA_PREP: ${MAX_CONCURRENT_DATA_PREP:-2}
       ALLOW_LIVE_SPEECH_PROVIDERS: "false"
+      ALLOW_LIVE_AI_PROVIDERS: "false"
+      ALLOW_LOCAL_FASTER_WHISPER: "false"
+      MCP_EXTERNAL_CONNECTORS_ENABLED: "false"
+      CHROMIUM_NO_SANDBOX: ${CHROMIUM_NO_SANDBOX:-false}
     cap_drop:
       - ALL
     security_opt:
@@ -105,6 +143,49 @@ services:
       - /tmp:size=64m,noexec,nosuid
       - /var/cache/nginx:size=64m,noexec,nosuid
     mem_limit: 256m
+    cpus: "1.0"
+    pids_limit: 128
+    networks:
+      - aios_internal
+
+  mcp-gemini:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.mcp-gemini
+    restart: unless-stopped
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    ports:
+      - "${MCP_BIND_HOST:-127.0.0.1}:${MCP_PORT:-8788}:8788"
+    environment:
+      NODE_ENV: production
+      MCP_ENABLED: ${MCP_ENABLED:-true}
+      MCP_HOST: 0.0.0.0
+      MCP_PORT: 8788
+      MCP_PUBLIC_ORIGIN: ${MCP_PUBLIC_ORIGIN:-http://127.0.0.1:8788}
+      MCP_CLIENT_PROFILE: ${MCP_CLIENT_PROFILE:-read_only_pilot}
+      MCP_WRITE_TOOLS_ENABLED: "false"
+      MCP_ALLOWED_ORIGINS: ${MCP_ALLOWED_ORIGINS:-}
+      MCP_ALLOWED_REDIRECT_URIS: ${MCP_ALLOWED_REDIRECT_URIS:-}
+      MCP_RATE_LIMIT_MAX: ${MCP_RATE_LIMIT_MAX:-120}
+      MCP_RATE_LIMIT_WINDOW_MS: ${MCP_RATE_LIMIT_WINDOW_MS:-60000}
+      MCP_ACCESS_TOKEN_TTL_SECONDS: ${MCP_ACCESS_TOKEN_TTL_SECONDS:-1800}
+      MCP_REFRESH_TOKEN_TTL_SECONDS: ${MCP_REFRESH_TOKEN_TTL_SECONDS:-604800}
+      TRUST_PROXY: ${TRUST_PROXY:-false}
+      DATABASE_URL: postgres://${POSTGRES_APP_USER:-aios_app}:${POSTGRES_APP_PASSWORD:?Set a strong >=12-char POSTGRES_APP_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-aios_suite}
+      REQUIRE_NON_SUPERUSER_DB: "true"
+      PG_POOL_MAX: ${PG_POOL_MAX:-10}
+      PG_STATEMENT_TIMEOUT_MS: ${PG_STATEMENT_TIMEOUT_MS:-15000}
+      PG_SSL_MODE: ${PG_SSL_MODE:-disable}
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,noexec,nosuid
+    mem_limit: 512m
     cpus: "1.0"
     pids_limit: 128
     networks:

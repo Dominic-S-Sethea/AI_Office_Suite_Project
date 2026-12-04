@@ -13,6 +13,7 @@ export interface TextMarks {
   bold?: boolean;
   italic?: boolean;
   underline?: boolean;
+  href?: string;
   highlight?: string;
   fontFamily?: string;
   fontSizePt?: number;
@@ -96,13 +97,34 @@ export interface LinkedMetricPlaceholderBlock {
   metric: LinkedMetricReference;
 }
 
+export interface ImageBlock {
+  id: string;
+  type: "image";
+  src: string;
+  alt: string;
+  widthPx?: number;
+  caption?: string;
+  alignment?: TextAlignment;
+}
+
 export type DocumentBlock =
   | ParagraphBlock
   | HeadingBlock
   | ListBlock
   | TableBlock
   | PageBreakBlock
-  | LinkedMetricPlaceholderBlock;
+  | LinkedMetricPlaceholderBlock
+  | ImageBlock;
+
+export interface DocumentTemplateSummary {
+  templateId: string;
+  nameEn: string;
+  nameKm: string;
+  language: "en" | "km" | "bilingual";
+  category: string;
+  descriptionEn: string;
+  descriptionKm: string;
+}
 
 export interface PageLayoutConfig {
   size: PageSize;

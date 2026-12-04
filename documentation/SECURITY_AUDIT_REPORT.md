@@ -1,18 +1,18 @@
 # Full Security, Architecture, Financial Precision & Compliance Audit Report
 
-**Audit Date:** 2026-11-25  
-**Branch:** `sprint/8h-security-pipeline-devops-audit`  
+**Audit Date:** 2026-12-04  
+**Branch:** `feasibility/v1.4-rc00-qe00-tf01-tf04-tf11`  
 **Standards Mapped:** OWASP ASVS L2, OWASP API Security Top 10 (2023), OWASP Top 10 for LLM Applications, `FIN-POL-V1` Financial Precision Policy, `security/DEPENDENCY_LICENSE_POLICY.md`
 
 ---
 
 ## 1. Executive Audit Verdict
 
-- **Workspace Architecture:** **PASS** — `20` workspaces form a strict Directed Acyclic Graph (`0` circular dependencies).
+- **Workspace Architecture:** **PASS** — `22` workspaces form a strict Directed Acyclic Graph (`0` circular dependencies).
 - **Dynamic Code / Injection Sinks:** **PASS** — `0` occurrences of `eval()`, `new Function()`, `innerHTML`, `dangerouslySetInnerHTML`, or `shell: true` subprocess invocations across `apps/`, `engines/`, `modules/`, `packages/`, `platform/`, and `scripts/`. Every `execFile`/`spawn` passes fixed argv arrays.
-- **SQL Injection & Multi-Tenant RLS:** **PASS** — 100% parameterized PostgreSQL queries (`$1..$N`) across all repositories and identity services; all `13` tenant-scoped tables enforce `ENABLE` + `FORCE ROW LEVEL SECURITY` under least-privilege `app_runtime` (`NOSUPERUSER NOBYPASSRLS NOLOGIN`); immutable ledgers (`audit_logs`, `document_versions`, `ai_applied_operations`, `xi_artifact_revisions`) revoke `UPDATE` and `DELETE` from `app_runtime`; `FOR UPDATE` locks operate cleanly on `documents` alone (eliminating `READ COMMITTED` EvalPlanQual phantom 404s).
+- **SQL Injection & Multi-Tenant RLS:** **PASS** — 100% parameterized PostgreSQL queries (`$1..$N`, with `ESCAPE '\\'` on prefix `LIKE` queries) across all repositories and identity services; all `24` tenant-scoped tables across Core (`8`), XI (`7`), and PA-00 (`9`) schemas enforce `ENABLE` + `FORCE ROW LEVEL SECURITY` under least-privilege `app_runtime` (`NOSUPERUSER NOBYPASSRLS NOLOGIN`); immutable ledgers (`audit_logs`, `document_versions`, `ai_applied_operations`, `xi_artifact_revisions`, `pa_usage_ledger`) revoke `UPDATE` and `DELETE` from `app_runtime`; `FOR UPDATE` locks operate cleanly on `documents` alone (eliminating `READ COMMITTED` EvalPlanQual phantom 404s); `api_rate_limits`, `revoked_session_tokens`, `mcp_oauth_*`, `mcp_external_servers`, the `5` Stage 2 UI platform tables (`user_ui_preferences`, `user_feedback`, `ui_visual_overrides`, `ui_visual_proposals`, `ui_visual_revisions` — `15` RPCs), and Stage 3 `ux_telemetry_events` (`4` `SECURITY DEFINER SET search_path = public, pg_temp` RPCs: `ux_telemetry_insert_event`, `ux_telemetry_query_events`, `ux_telemetry_delete_user_events`, `ux_telemetry_purge_older_than`) revoke direct table access from `app_runtime` and expose narrow `SECURITY DEFINER SET search_path = public, pg_temp` routines.
 - **Financial Precision (`FIN-POL-V1`):** **PASS** — BigInt integer minor units enforced across `engines/analytics`, `engines/data-processing` (`KHR` scale `0`, `USD` scale `2`, verified `0` minor-unit reconciliation drift up to `125B+ KHR` and fractional `0.10 + 0.20 - 0.05 USD`), and DuckDB/Polars minor-unit parity checks.
-- **License & Supply-Chain Policy:** **PASS** — `467` third-party package versions scanned (`47` direct), `0` disallowed licenses, `0` high/critical production advisories (`npm audit --omit=dev --audit-level=high` exits `0`).
+- **License & Supply-Chain Policy:** **PASS** — `580` installed third-party package versions scanned across `23` workspace directories (`55` direct dependencies; cross-OS lockfile entries audited; `0` disallowed licenses); CycloneDX 1.5 SBOM emits `667` total components (`393` runtime required).
 
 ---
 
@@ -20,31 +20,47 @@
 
 | Method & Route | Auth (`jwt-pg`) | CSRF (Cookie) | Rate Limit | RBAC Requirement | Input Validation | RLS / Persistence |
 | :--- | :---: | :---: | :---: | :--- | :--- | :--- |
-| `GET /api/health` | Public | N/A | None | Public liveness | None | Stateless |
-| `GET /api/ready` | Public | N/A | None | Public readiness | None | Live PG `SELECT 1` + `app_runtime` + `FORCE RLS` check |
-| `GET /api/metrics` | `jwtMiddleware` | N/A (GET) | None | `owner` / `administrator` | None | Process + `pg-pool` telemetry |
-| `POST /api/auth/login` | Public | N/A (issues cookie) | Strict (`loginLimiter`, IP+email) | Active user + active org + membership | `loginRequestSchema` | Constant-time bcrypt + `users`/`memberships`/`organizations` |
-| `POST /api/auth/logout` | Cookie / Bearer | `verifyCookieCsrf` | None | Authenticated session | None | Clears `HttpOnly` cookie |
-| `GET /api/auth/me` | `jwtMiddleware` | N/A (GET) | None | Valid session + live `token_version` | None | Live DB check |
-| `POST /api/auth/revoke-sessions` | `jwtMiddleware` | `verifyCookieCsrf` | None | Authenticated principal | None | Increments `users.token_version` |
+| `GET /api/health` | Public | N/A | `preParseIpLimiter` | Public liveness | None | Stateless |
+| `GET /api/ready` | Public | N/A | `preParseIpLimiter` + `readyLimiter` | Public readiness | None | Live PG `SELECT 1` + `app_runtime` + `FORCE RLS` check |
+| `GET /api/metrics` | `jwtMiddleware` | N/A (GET) | `preParseIpLimiter` + `apiLimiter` | `owner` / `administrator` (`metrics:read`) | `format` query (`json` \| `prometheus`) | Process + `pg-pool` telemetry |
+| `POST /api/auth/login` | Public | N/A (issues cookie) | Strict (`preParseIpLimiter` + `loginIpLimiter` + `loginLimiter` IP+email) | Active user + active org + membership | `loginRequestSchema` | Constant-time bcrypt + `users`/`memberships`/`organizations` |
+| `POST /api/auth/token` | Public (non-browser CLI/service only) | N/A (blocks `Origin`/`Sec-Fetch-Site` `403`) | Strict (`preParseIpLimiter` + `loginIpLimiter`) | Active user + active org + membership | `loginRequestSchema` | Constant-time bcrypt + `users`/`memberships`/`organizations` (`2h` Bearer JWT) |
+| `POST /api/auth/logout` | Cookie / Bearer (optional) | `verifyCookieCsrf` (cookie without Bearer) | `preParseIpLimiter` + `apiLimiter` | Revokes active JTI if supplied | None | Records `revoked_session_tokens` JTI + clears `HttpOnly` cookie |
+| `GET /api/auth/me` | `jwtMiddleware` | N/A (GET) | `preParseIpLimiter` + `apiLimiter` | Valid session + live `token_version` + JTI check | None | Live DB check |
+| `POST /api/auth/revoke-sessions` | `jwtMiddleware` | `verifyCookieCsrf` | `preParseIpLimiter` + `apiLimiter` | Authenticated principal | None | Increments `users.token_version` |
 | `GET /api/documents` | `jwtMiddleware` | N/A (GET) | `apiLimiter` | `document:read` | `listDocumentsQuerySchema` | `app_runtime` RLS + escaped `ILIKE` |
-| `POST /api/documents` | `jwtMiddleware` | `verifyCookieCsrf` | `apiLimiter` | `document:create` | `createDocumentSchema` | `app_runtime` RLS + audit |
+| `GET /api/documents/templates` | `jwtMiddleware` | N/A (GET) | `apiLimiter` | Authenticated principal | Built-in template catalog | Read-only 5 bilingual templates |
+| `POST /api/documents` | `jwtMiddleware` | `verifyCookieCsrf` | `apiLimiter` | `document:create` | `createDocumentSchema` (incl. `templateId`, `href`, `ImageBlock`) | `app_runtime` RLS + audit |
 | `POST /api/documents/seed-bilingual-fixture` | `jwtMiddleware` | `verifyCookieCsrf` | `apiLimiter` | `document:create` | None | `app_runtime` RLS + audit |
 | `GET /api/documents/:id` | `jwtMiddleware` | N/A (GET) | `apiLimiter` | `document:read` | UUID format check | `app_runtime` RLS |
 | `PUT /api/documents/:id` | `jwtMiddleware` | `verifyCookieCsrf` | `apiLimiter` | `document:write` | `updateDocumentSchema` | `FOR UPDATE` + `409` lock + RLS |
-| `GET /api/documents/:id/versions` | `jwtMiddleware` | N/A (GET) | `apiLimiter` | `document:read` | UUID format check | `app_runtime` RLS |
+| `GET /api/documents/:id/versions` | `jwtMiddleware` | N/A (GET) | `apiLimiter` | `document:read` | `paginationQuerySchema` (`limit`/`offset`/`order`) + UUID | `app_runtime` RLS |
 | `GET /api/documents/:id/versions/:fromRev/diff/:toRev` | `jwtMiddleware` | N/A (GET) | `apiLimiter` | `document:read` | Positive integer revs + UUID | `app_runtime` RLS |
-| `POST /api/documents/:id/versions/:revision/restore` | `jwtMiddleware` | `verifyCookieCsrf` | `apiLimiter` | `document:restore` | Positive integer rev + UUID | `FOR UPDATE` + new revision + RLS |
-| `POST /api/documents/:id/ai/plan` | `jwtMiddleware` | `verifyCookieCsrf` | `apiLimiter` | `ai_assistant:read` | `aiPlanRequestSchema` + prompt injection scan | `app_runtime` RLS |
+| `POST /api/documents/:id/versions/:revision/restore` | `jwtMiddleware` | `verifyCookieCsrf` | `apiLimiter` | `document:restore` | `restoreVersionRequestSchema` (`expectedRevision` `409`) + UUID | `FOR UPDATE` + new revision + RLS |
+| `POST /api/documents/:id/ai/plan` | `jwtMiddleware` | `verifyCookieCsrf` | `apiLimiter` | `document:write` (`document:write` upfront + `ai_assistant:read`) | `aiPlanRequestSchema` + prompt injection scan (cmd + block + `selectedText`) | `app_runtime` RLS |
 | `POST /api/documents/:id/ai/apply` | `jwtMiddleware` | `verifyCookieCsrf` | `apiLimiter` | `ai_assistant:apply_ai` + `document:write` + explicit `approved: true` | `aiApplyRequestSchema` | Atomic PG `ai_applied_operations` ledger + `409` + RLS |
-| `POST /api/documents/import/docx` | `jwtMiddleware` | `verifyCookieCsrf` | `apiLimiter` | `document:create` | `importDocxRequestSchema` + fail-fast `fflate` zip-bomb/macro filter | `app_runtime` RLS + audit |
+| `POST /api/documents/import/docx` | `jwtMiddleware` | `verifyCookieCsrf` | `apiLimiter` | `document:create` | `importDocxRequestSchema` + fail-fast `fflate` pre-storage validation | `app_runtime` RLS + audit |
 | `POST /api/documents/:id/export/docx` | `jwtMiddleware` | `verifyCookieCsrf` | `apiLimiter` | `export:export` (`viewer` denied `403`) | UUID check + safe `Content-Disposition` | `app_runtime` RLS + audit |
-| `POST /api/documents/:id/export/pdf` | `jwtMiddleware` | `verifyCookieCsrf` | `apiLimiter` | `export:export` (`viewer` denied `403`) | UUID check + CSS/CSP SSRF lockdown | `app_runtime` RLS + audit |
-| `GET /api/documents/:id/audit` | `jwtMiddleware` | N/A (GET) | `apiLimiter` | `audit:read` | UUID format check | `app_runtime` RLS |
-| `POST /api/speech/transcribe` | `jwtMiddleware` | `verifyCookieCsrf` | `apiLimiter` | Authenticated session | `speechTranscribeRequestSchema` | Cloud adapters fail closed `423`; mock `isMock: true` |
+| `POST /api/documents/:id/export/pdf` | `jwtMiddleware` | `verifyCookieCsrf` | `apiLimiter` | `export:export` (`viewer` denied `403`) | UUID check + CSS/CSP SSRF lockdown + opt-in sandbox | `app_runtime` RLS + audit |
+| `GET /api/documents/:id/audit` | `jwtMiddleware` | N/A (GET) | `apiLimiter` | `audit:read` | `paginationQuerySchema` (`limit`/`offset`) + UUID | `app_runtime` RLS |
+| `POST /api/speech/transcribe` | `jwtMiddleware` | `verifyCookieCsrf` | `apiLimiter` | `speech:transcribe` | `speechTranscribeRequestSchema` | `no-store`; cloud adapters fail closed `423`; mock `isMock: true` |
 | `POST /api/data-prep/stage-and-profile` | `jwtMiddleware` | `verifyCookieCsrf` | `apiLimiter` | `document:write` | `dataPrepStageProfileSchema` (5MB, 50k rows cap) | Audited dry-run BigInt pipeline |
+| `GET /api/ai/agent/tools` & `POST /api/ai/agent/{inspect,plan,apply}` | `jwtMiddleware` | `verifyCookieCsrf` (POST) | `apiLimiter` | `document:read` / `write` / `ai_assistant:apply_ai` | Zod + prompt-injection scan + HMAC | Embedded MCP (`InMemoryTransport`); `EMBEDDED_MCP_ENABLED=false` -> `503` |
+| `GET/POST/DELETE /api/ai/agent/connectors*` | `jwtMiddleware` | `verifyCookieCsrf` (POST/DEL) | `apiLimiter` | `owner` / `administrator` (`workspace_manager` read) | `validateExternalMcpEndpoint` (HTTPS + SSRF CIDR block) | `mcp_external_servers` `SECURITY DEFINER`; `/test` fails closed `423` |
+| `GET /api/admin/{overview,usage}` & `POST /api/admin/{invitations*,backup/export}` | `jwtMiddleware` | `verifyCookieCsrf` (POST) | `apiLimiter` | `owner` / `administrator` (`403` for `editor`/`viewer`) | Zod + role hierarchy | Tenant-isolated `PA-00` / local store; SHA-256 invite hashes only |
+| `POST /api/analytics/certify-dataset` & `GET /api/analytics/metrics` | `jwtMiddleware` | `verifyCookieCsrf` (POST) | `apiLimiter` | `document:write` / `document:read` | Zod + `FIN-POL-V1` BigInt | Tenant-scoped certified metrics |
+| `GET/POST /api/integration/links*` (`refresh-preview`, `refresh-apply`) | `jwtMiddleware` | `verifyCookieCsrf` (POST) | `apiLimiter` | `document:read` / `document:write` | Zod + `expectedRevision` `409` | Enforces `pinned_snapshot` immutability (`409`) |
+| `GET/POST/PUT /api/spreadsheets*` (`evaluate`, `export/{csv,xlsx}`, `ai/{plan,apply}`) | `jwtMiddleware` | `verifyCookieCsrf` (POST/PUT) | `apiLimiter` | `document:read` / `write` / `export:export` | Zod + `409` + OWASP CSV + HMAC | `xi_artifacts` / `xi_artifact_revisions.payload_json` RLS |
+| `GET/POST/PUT /api/presentations*` (`export/{pptx,pdf}`) | `jwtMiddleware` | `verifyCookieCsrf` (POST/PUT) | `apiLimiter` | `document:read` / `write` / `export:export` | Zod + `409` + Chromium CSP | PPTX + HarfBuzz PDF (`503` if Chromium missing) |
+| `GET/POST /api/bi/reports*` (`query`, `push-to-deck`) & `/api/workflow/{packages*,outbox}` | `jwtMiddleware` | `verifyCookieCsrf` (POST) | `apiLimiter` | `document:read` / `write` | Zod + `DataScopePolicy` | ECharts SSR SVG (`<img>` data URI only); external publish `423` |
+| `GET/POST/PUT/DELETE /api/bi/dashboards*` (`render`, `ai/{plan,apply}`, `push-to-deck`, `export/svg`) | `jwtMiddleware` | `verifyCookieCsrf` (POST/PUT/DEL) | `apiLimiter` | `dashboard:read` / `write` (`viewer` `403` on mutations/AI) | Zod + `409` + prompt scan (`400`) + HMAC (`403`) | Tenant-scoped dashboards; XML-escaped SVGs (`<img>` data URI only) |
+| `GET/PUT/POST/DELETE /api/ui-layout/:key` | `jwtMiddleware` | `verifyCookieCsrf` (PUT/POST/DEL) | `apiLimiter` | All 8 authenticated roles (self-scoped) | `PAGE_KEY_RE`, `<=500` elements, `<=64 KB` | `user_ui_preferences` `SECURITY DEFINER` RPCs / local store |
+| `GET/POST/PATCH /api/v1/feedback*` | `jwtMiddleware` | `verifyCookieCsrf` (POST/PATCH) | `apiLimiter` | Submit/own-list: all 8 roles; `scope=all` & `PATCH` triage: `owner` / `administrator` (`403` otherwise) | Zod category/priority/status schemas | `user_feedback` `SECURITY DEFINER` RPCs + audit logging |
+| `GET/POST /api/v1/ai-visual-editor/*` (`status`, `components`, `overrides`, `propose`, `refine`, `apply`, `discard`, `revisions`, `rollback`, `reset`) | `jwtMiddleware` | `verifyCookieCsrf` (POST) | `apiLimiter` | Read (`status`/`components`/`overrides`): all 8 roles; ALL mutations/proposals/revisions: strictly `owner`-only (`403 FORBIDDEN_ROLE` incl. `administrator`) | CSS property/`--pm-*` var allowlist sanitizer + prompt scan; `ALLOW_LIVE_AI_PROVIDERS=false` `423` | `ui_visual_*` `SECURITY DEFINER` RPCs + audit logging |
+| `GET/POST/DELETE /api/analytics/explorer/datasets*` (`7` routes: list, `upload`, `delete`, `analyze`, `ask`, `export/csv`, `send-to-dashboard`) | `jwtMiddleware` | `verifyCookieCsrf` (POST/DEL) | `apiLimiter` + `dataPrepGate` (`503` on `/upload`) | Read (`list`/`analyze`/`ask`): `document:read` (`isReadExistingAuthorizedWork`); `upload`/`delete`: `document:write`; `export/csv`: `export:export` (`viewer` `403`); `send-to-dashboard`: `dashboard:write` | Zod (`5 MB`/`50,000` rows, macro ext reject `.xlsm`/`.docm`/etc.), `scanForUnsafeAnalyticalInput`, `validateChartSpecSafety`, `expectedRevision` `409`, `escapeSafeExplorerCsvCell` | Tenant/workspace-scoped (`assertTenantWorkspaceAccess`), `6mb` JSON limit + `no-store` + audit |
+| `POST/GET/DELETE /api/v1/telemetry/{events,insights,export,my-data,retention}` (`6` routes) | `jwtMiddleware` | `verifyCookieCsrf` (POST/DEL) | `apiLimiter` | Ingest (`/events`) & self-delete (`/my-data`): all 8 roles (self-scoped to `userId`); Read (`/insights`/`/events`/`/export`): `owner`, `administrator`, `workspace_manager`, `auditor` (`403` + audit otherwise); Purge (`/retention`): `owner` / `administrator` only (`403` + audit) | Zod (`ingestBatchSchema` `<=50` events, `64kb` limit), `sanitizeTelemetryMetadata` + `redactAuditString`, `anonymizeActorId` (`usr_<sha256_10>`), `escapeCsvCell`, `retentionQuerySchema` `1..365` days | `ux_telemetry_events` (`4` `SECURITY DEFINER SET search_path = public, pg_temp` RPCs, direct privileges revoked from `app_runtime`), `no-store` + audit |
 
-All responses carry Helmet CSP (`default-src 'none'; frame-ancestors 'none'`), `Referrer-Policy: no-referrer`, `X-Request-Id`, no `X-Powered-By`, and `Cache-Control: no-store` on `/api/auth`, `/api/documents`, `/api/data-prep`, and `/api/metrics`.
+All responses carry Helmet CSP (`default-src 'none'; frame-ancestors 'none'`), `Referrer-Policy: no-referrer`, `X-Request-Id`, no `X-Powered-By`, and `Cache-Control: no-store` on `/api/auth`, `/api/documents`, `/api/speech`, `/api/data-prep`, `/api/metrics`, `/api/ai`, `/api/admin`, `/api/analytics`, `/api/integration`, `/api/spreadsheets`, `/api/presentations`, `/api/bi`, `/api/workflow`, `/api/ui-layout`, and `/api/v1`.
 
 ---
 
@@ -67,7 +83,51 @@ All responses carry Helmet CSP (`default-src 'none'; frame-ancestors 'none'`), `
 
 ## 4. Residual Risks & Honesty Disclosures
 
-1. **Pre-existing Moderate Advisory (`uuid <11.1.1` via `exceljs@4.4.0`):** `npm audit --omit=dev --audit-level=high` exits `0` (`0` high/critical). The 2 moderate `uuid` advisories are transitive inside `exceljs@4.4.0` (fix requires breaking downgrade to `exceljs@3.4.0`); track upstream `exceljs` updates before `SS-01`.
-2. **In-Memory Rate Limiter Scope:** `apps/api/src/rateLimit.ts` is per-replica memory-bounded. Multi-replica cloud deployments (`D3+`) should back rate-limit counters with shared Redis/PostgreSQL or edge WAF rules.
-3. **File Parser Process Isolation:** OOXML parsers (`mammoth`, `exceljs`, `fflate`) and headless Chromium are hardened with pre-decompression bounds and offline CSP, and should move into isolated worker containers (`apps/workers`) prior to public/pilot exposure (`D8`/`D9`).
-4. **Founder-Gated Production Sign-Offs Preserved:** `D3`, `SS-01`, `DP-01`, `AN-01`, `PS-01`, `ENG-BI-01`, `XI-01`, `PPT-T06`, P1 BI/XI features, external cloud STT (`423`), and consented Khmer audio corpus remain gated pending founder review.
+1. **Pre-existing Moderate Advisory (`uuid <11.1.1` `GHSA-w5hq-g745-h8pq` via `exceljs@4.4.0`):** `npm audit --omit=dev --audit-level=high` exits `0` (`0` high/critical production advisories). The transitive `uuid <11.1.1` advisory (`GHSA-w5hq-g745-h8pq`, CVSS `7.5`, CWE-787/1285) originates inside `exceljs@4.4.0`, where `npm audit fix --force` proposes a breaking SemVer-major downgrade to `exceljs@3.4.0`; preserve `exceljs@4.4.0` under isolated `apps/workers` containment and track upstream `exceljs` / replacement before `SS-01`.
+2. **Multi-Replica Distributed Rate Limiting Implemented (`RATE_LIMIT_STORE=postgres`):** `apps/api/src/rateLimit.ts` now supports atomic cross-replica rate limiting via `rate_limit_check_and_increment` (`SECURITY DEFINER` over `api_rate_limits` with direct table access revoked from `app_runtime`), defaulting to `"postgres"` in `NODE_ENV=production` + `jwt-pg` with bounded memory fallback on DB interruption. Edge WAF/CDN rate limiting remains recommended for volumetric L7 floods (`D3+`).
+3. **Isolated Parser & Chromium Worker Container Implemented (`apps/workers`):** `@ai-office-suite/workers` (`apps/workers`, `docker/Dockerfile.workers`) isolates untrusted DOCX/XLSX/PPTX parsing and headless Chromium PDF rendering into memory-/timeout-bounded subprocesses (or a dedicated zero-secret, zero-DB worker service in `docker-compose.yml`), defaulting `ISOLATED_PARSER_WORKERS=true` in `NODE_ENV=production`.
+4. **Phase 1 Loopback Read-Only MCP Gateway (`apps/mcp-gemini`) & Embedded MCP Server (`M1`):** `apps/mcp-gemini` exposes OAuth 2.1 + PKCE (`S256`) + Streamable HTTP on `127.0.0.1:8788` under `MCP_CLIENT_PROFILE=read_only_pilot` and `MCP_WRITE_TOOLS_ENABLED=false` (denying `documents:propose`, `documents:write`, `ai:apply`, `audit:read`; `mcp_oauth_*` and `mcp_external_servers` direct table access revoked from `app_runtime`; `MCP_ENABLED=false` kill switch). Inside `apps/api`, `/api/ai/agent/*` runs in-process over `@modelcontextprotocol/sdk` `InMemoryTransport` (with `EMBEDDED_MCP_ENABLED` `503` kill switch, `MCP_EXTERNAL_CONNECTORS_ENABLED=false` `423` fail-closed external connector test boundary, and `ALLOW_LIVE_AI_PROVIDERS=false` `423` preserved).
+5. **Founder-Gated External & Production Sign-Offs Preserved:** External outbound LLM/STT (`423`), external MCP connectors (`423`), external P1 reporting delivery (`423`), Chromium PDF (`503` when binary missing), live PG16 host RLS (`TEST_POSTGRES_URL=...`), and commercial vendor/production approvals (`APPROVAL-03..07`, `D3`, `SS-01`, `DP-01`, `AN-01`, `PS-01`, `ENG-BI-01`, `XI-01`, `PPT-T06`, native Khmer audio corpus) remain gated pending founder review.
+
+---
+
+## 5. External Penetration Test Scope & Rules of Engagement (`NFR-T29` / `TF-11` — Gated Pending `APPROVAL-05`)
+
+> **Execution Gate:** External gray-box / authenticated penetration testing applies strictly to an isolated staging deployment using synthetic data after `APPROVAL-03` / `APPROVAL-05` authorization. Zero testing against production, third-party SaaS APIs, or OneDrive host storage is permitted.
+
+### 5.1 In-Scope & Out-of-Scope Targets
+
+- **In-Scope Staging Targets:**
+  - `web` Nginx edge (`docker/nginx.conf`, TLS/L7 boundary, CSP/`X-Frame-Options: DENY`/`Permissions-Policy`, `/assets/` headers, `/api/` reverse-proxy timeout & `18m` upload boundary).
+  - `api` Express server (`apps/api`, `AUTH_MODE=jwt-pg` with `RATE_LIMIT_STORE=postgres`): `/api/auth/*`, `/api/documents*`, `/api/data-prep*`, `/api/analytics/explorer/datasets*`, `/api/bi/dashboards*`, `/api/bi/reports*`, `/api/spreadsheets*`, `/api/presentations*`, `/api/workflow*`, `/api/integration*`, `/api/ai/agent/*`, `/api/admin/*`, `/api/ui-layout/*`, `/api/v1/feedback*`, `/api/v1/ai-visual-editor/*`, `/api/v1/telemetry/*`, `/api/speech/*`, and `/api/metrics`.
+  - Internal `workers` boundary (`apps/workers` `http://workers:4200` on `aios_internal` network): verify zero DB drivers (`pg`), zero `JWT_SECRET`, `MAX_WORKER_IPC_BYTES`, and isolated subprocess containment against hostile OOXML/Chromium inputs.
+  - `mcp-gemini` OAuth 2.1 / PKCE gateway (`apps/mcp-gemini` `MCP_CLIENT_PROFILE=read_only_pilot`, `MCP_WRITE_TOOLS_ENABLED=false`): `/.well-known/oauth-*`, `/oauth/register`, `/oauth/authorize`, `/oauth/token`, and `/mcp` Streamable HTTP endpoints.
+  - PostgreSQL `aios_app` RLS boundary: `24` tenant-scoped `FORCE RLS` tables (`8` Core, `7` XI, `9` PA-00), `users.password_hash` column isolation, and `SECURITY DEFINER SET search_path = public, pg_temp` RPC isolation (`ux_telemetry_events`, `5` UI platform tables, `mcp_oauth_*`, `mcp_external_servers`, `api_rate_limits`, `revoked_session_tokens`).
+- **Out-of-Scope Boundaries:**
+  - Any live production environment or real customer PII/financial records (none authorized).
+  - Destructive volumetric DDoS / host network saturation attacks targeting shared cloud/hosting hypervisors.
+  - Gated fail-closed (`423`) external provider integrations (`ALLOW_LIVE_AI_PROVIDERS=false`, `ALLOW_LIVE_SPEECH_PROVIDERS=false`, `MCP_EXTERNAL_CONNECTORS_ENABLED=false`, external P1 reporting publication connectors) and upstream vendor endpoints.
+  - Social engineering, phishing of personnel, or physical facility attacks.
+
+### 5.2 OWASP ASVS L2 / API Top 10 / LLM Top 10 Test Matrix
+
+| Domain | Verification Focus & Attack Scenarios |
+| :--- | :--- |
+| **Tenant & Workspace BOLA / IDOR** | Cross-tenant and cross-workspace UUID/slug tampering across `documents`, `spreadsheets`, `presentations`, `bi/reports`, `/api/bi/dashboards*`, `/api/analytics/explorer/datasets*`, `integration/links`, `workflow/packages`, `admin/*`, `ui-layout/*`, and `/api/v1/telemetry/*`; `restricted` workspace (`Payroll`) access attempts without explicit `workspaceContentGrant`. |
+| **8-Role RBAC & Privilege Escalation** | Full matrix testing across `owner`, `administrator`, `workspace_manager`, `billing_admin`, `auditor`, `editor`, `reviewer`, `viewer`: verify `owner`-only `/api/v1/ai-visual-editor/*` mutations reject `administrator` (`403 FORBIDDEN_ROLE`), `billing_admin` & `auditor` cannot read/mutate content resources, `auditor` cannot call `metrics:read` or `/api/v1/telemetry/retention`, `viewer` receives `403` on mutations/exports/AI, and `canManageTargetRole` blocks lower-tier invitation/promotion escalation. |
+| **JWT, CSRF, JTI & `POST /api/auth/token`** | Test `alg=none`/signature tampering, `verifyCookieCsrf` bypasses (missing/mismatched `Origin` & `Referer` on cookie mutations), `POST /api/auth/token` rejection (`403`) when browser `Origin` or `Sec-Fetch-Site` headers are present, immediate `401` invalidation after `revoke-sessions` (`token_version`), membership `revocation_epoch` bump, and `POST /api/auth/logout` `jti` replay rejection (`revoked_session_tokens`). |
+| **OAuth 2.1 PKCE `S256` & DCR (`mcp-gemini`)** | Verify `/oauth/register` redirect URI containment & allowlist checks, rejection of `code_challenge_method=plain` or invalid `code_verifier`, single-use auth code replay rejection, cross-client token exchange rejection, CSRF token validation on `/oauth/authorize`, and denial of write/admin scopes under `read_only_pilot`. |
+| **Chromium SSRF & CSS Injection** | Inject `url(...)`, `@import`, `expression(...)`, `<script>`, `file://`, `http://169.254.169.254`, and non-allowlisted CSS properties into PDF export (`documents/:id/export/pdf`, `presentations/:id/export/pdf`), `ChartSpec`, and `/api/v1/ai-visual-editor/propose` (`--pm-*` allowlist). |
+| **OOXML, ZIP, Macro & CSV Injection** | Supply ZIP bombs, path-traversal ZIP entries (`../`), XXE XML payloads, external OOXML relationships (`TargetMode="External"`), macro extensions (`.xlsm`, `.xlsb`, `.docm`, `.dotm`), and `=cmd|...` / `+` / `-` / `@` CSV payloads to DOCX/XLSX/PPTX upload/import and Data Explorer / Telemetry CSV exports. |
+| **Bilingual EN/KM Prompt Injection (LLM Top 10)** | Test zero-width/bidi control characters, NFKC homoglyphs, Khmer-script exfiltration/override instructions, and Markdown/HTML data-exfil tags against `/documents/:id/ai/plan`, `/bi/dashboards/:id/ai/plan`, `/analytics/explorer/datasets/:id/ask`, and `/api/ai/agent/*`, plus HMAC tampering on `/ai/apply`. |
+| **UX Telemetry PII & Privacy Deletion** | Submit disallowed secret/PII metadata keys (`email`, `password`, `token`, `prompt`, `query`, `content`) and embedded emails/API keys to `POST /api/v1/telemetry/events` verifying stripping/redaction; verify `GET /api/v1/telemetry/events` emits only `actorHash` (`usr_<sha256_10>`); verify `DELETE /api/v1/telemetry/my-data` deletes only the caller's rows in `(tenant_id, workspace_id)` and `DELETE /api/v1/telemetry/retention` enforces `owner`/`administrator` RBAC + audit log. |
+
+### 5.3 Synthetic Staging Setup, Severity SLAs & Exit Gate
+
+- **Synthetic Staging Test Setup:** Isolated staging environment with two synthetic organizations (`Tenant A` with Standard + `restricted` workspaces; `Tenant B` control org) populated exclusively with synthetic fixtures and 8-role test principals (`0` real customer records, `0` live external AI/speech/billing credentials). Provide testers a bounded source-architecture pack (`docker-compose.yml`, OpenAPI/route summary, and pre-provisioned synthetic accounts across all 8 roles).
+- **Remediation SLAs:**
+  - **Critical (CVSS `9.0–10.0` or any cross-tenant/RLS/auth bypass):** `<= 24 hours` remediation (immediate kill switch / gate lock until patched).
+  - **High (CVSS `7.0–8.9` or RBAC/CSRF/SSRF/injection finding):** `<= 72 hours` remediation before staging continuation.
+  - **Medium (CVSS `4.0–6.9`):** `<= 14 calendar days` remediation or documented compensating control approved by CTO/Founder.
+  - **Low / Informational:** Triaged into release backlog before production entry.
+- **Mandatory Exit Gate (`NFR-T29` / `APPROVAL-05`):** Formal written penetration test report + verified fix retest confirming **0 open Critical and 0 open High findings** (`0` unresolved tenant isolation, RBAC, or injection flaws) signed off prior to Stage 5 entry (`APPROVAL-05` / `APPROVAL-06`).

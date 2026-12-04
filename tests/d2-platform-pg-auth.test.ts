@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { StudioDocument } from "@ai-office-suite/shared-contracts";
 import {
   exportLogicalBackupSnapshot,
+  exportTenantLogicalBackupSnapshot,
   initializePostgreSqlSchema,
   PgliteDatabaseAdapter,
   restoreLogicalBackupSnapshot,
@@ -320,5 +321,34 @@ describe("Phase D2 (G2) — PostgreSQL RLS, Hardened Auth/RBAC, Concurrency & Mi
     expect(Number(restoredCount.rows[0]?.cnt ?? 0)).toBe((snapshot.documents as unknown[]).length);
     expect(Number(restoredAuditCount.rows[0]?.cnt ?? 0)).toBe((snapshot.auditLogs as unknown[]).length);
     await restoreDb.close();
+  });
+
+  it("exports strictly tenant-scoped backup via exportTenantLogicalBackupSnapshot under withTenantTransaction with redacted password_hash", async () => {
+    const tenantSnapshot = await exportTenantLogicalBackupSnapshot(db, TENANT_ALPHA);
+    expect(tenantSnapshot.tenantId).toBe(TENANT_ALPHA);
+
+    const orgs = tenantSnapshot.organizations as Array<{ tenant_id: string }>;
+    expect(orgs).toHaveLength(1);
+    expect(orgs[0]?.tenant_id).toBe(TENANT_ALPHA);
+
+    const workspaces = tenantSnapshot.workspaces as Array<{ tenant_id: string }>;
+    expect(workspaces.length).toBeGreaterThanOrEqual(1);
+    expect(workspaces.every((w) => w.tenant_id === TENANT_ALPHA)).toBe(true);
+
+    const memberships = tenantSnapshot.memberships as Array<{ tenant_id: string }>;
+    expect(memberships.length).toBeGreaterThanOrEqual(2);
+    expect(memberships.every((m) => m.tenant_id === TENANT_ALPHA)).toBe(true);
+
+    const docs = tenantSnapshot.documents as Array<{ tenant_id: string }>;
+    expect(docs.every((d) => d.tenant_id === TENANT_ALPHA)).toBe(true);
+
+    const audits = tenantSnapshot.auditLogs as Array<{ tenant_id: string }>;
+    expect(audits.every((a) => a.tenant_id === TENANT_ALPHA)).toBe(true);
+
+    const users = tenantSnapshot.users as Array<{ user_id: string; email: string; password_hash: string }>;
+    expect(users.length).toBeGreaterThanOrEqual(2);
+    expect(users.every((u) => u.password_hash === "[REDACTED]")).toBe(true);
+    expect(users.some((u) => u.email === "editor@alpha.test")).toBe(true);
+    expect(users.some((u) => u.email === "owner@beta.test" || u.user_id === USER_BETA_OWNER)).toBe(false);
   });
 });
