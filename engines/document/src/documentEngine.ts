@@ -8,21 +8,14 @@ import type {
   StudioDocument,
   TableBlock,
   TextAlignment,
+  TextMarks,
   TextRun,
 } from "@ai-office-suite/shared-contracts";
-import { normalizeDocumentText, snapRangeToGraphemeBoundaries } from "./khmer.ts";
+import { DocumentEngineError } from "./errors.ts";
+import { findKhmerGraphemeMatches, normalizeDocumentText, snapRangeToGraphemeBoundaries } from "./khmer.ts";
+import { sanitizeDocumentHref, validateSafeRasterImageDataUri } from "./safety.ts";
 
-export class DocumentEngineError extends Error {
-  readonly statusCode: number;
-  readonly code: string;
-
-  constructor(statusCode: number, code: string, message: string) {
-    super(message);
-    this.name = "DocumentEngineError";
-    this.statusCode = statusCode;
-    this.code = code;
-  }
-}
+export { DocumentEngineError };
 
 export function hashTextSelection(text: string): string {
   return createHash("sha256").update(normalizeDocumentText(text)).digest("hex").slice(0, 16);
@@ -44,7 +37,110 @@ export function getBlockPlainText(block: DocumentBlock): string {
       return "--- PAGE BREAK ---";
     case "linked_metric_placeholder":
       return `[Linked Metric: ${block.metric.displayLabel} = ${block.metric.cachedFormattedValue}]`;
+    case "image": {
+      const details = [block.alt?.trim(), block.caption?.trim()].filter(Boolean);
+      return details.length > 0 ? `[Image: ${details.join(" — ")}]` : "[Image]";
+    }
   }
+}
+
+export function normalizeAndSanitizeTextMarks(marks?: TextMarks): TextMarks | undefined {
+  if (!marks) return undefined;
+  const cleaned: TextMarks = {};
+  if (marks.bold) cleaned.bold = true;
+  if (marks.italic) cleaned.italic = true;
+  if (marks.underline) cleaned.underline = true;
+  if (marks.href !== undefined) {
+    const safeHref = sanitizeDocumentHref(marks.href);
+    if (safeHref) cleaned.href = safeHref;
+  }
+  if (typeof marks.highlight === "string" && marks.highlight.trim()) {
+    cleaned.highlight = marks.highlight.trim().slice(0, 40);
+  }
+  if (typeof marks.fontFamily === "string" && marks.fontFamily.trim()) {
+    cleaned.fontFamily = marks.fontFamily.trim().slice(0, 100);
+  }
+  if (typeof marks.fontSizePt === "number" && Number.isFinite(marks.fontSizePt)) {
+    cleaned.fontSizePt = Math.min(96, Math.max(6, marks.fontSizePt));
+  }
+  if (typeof marks.color === "string" && marks.color.trim()) {
+    cleaned.color = marks.color.trim().slice(0, 40);
+  }
+  return Object.keys(cleaned).length > 0 ? cleaned : undefined;
+}
+
+export function normalizeAndSanitizeTextRuns(runs: TextRun[]): TextRun[] {
+  if (runs.length === 0) return [{ text: "" }];
+  return runs.map((r) => {
+    const marks = normalizeAndSanitizeTextMarks(r.marks);
+    return {
+      text: normalizeDocumentText(r.text),
+      ...(marks ? { marks } : {}),
+    };
+  });
+}
+
+export function normalizeAndSanitizeBlocks(blocks: DocumentBlock[]): DocumentBlock[] {
+  const normalized: DocumentBlock[] = [];
+  for (const block of blocks) {
+    switch (block.type) {
+      case "paragraph":
+        normalized.push({
+          ...block,
+          runs: normalizeAndSanitizeTextRuns(block.runs),
+        });
+        break;
+      case "heading":
+        normalized.push({
+          ...block,
+          runs: normalizeAndSanitizeTextRuns(block.runs),
+        });
+        break;
+      case "bullet_list":
+      case "ordered_list":
+        normalized.push({
+          ...block,
+          items: block.items.map((itemRuns) => normalizeAndSanitizeTextRuns(itemRuns)),
+        });
+        break;
+      case "table":
+        normalized.push({
+          ...block,
+          rows: block.rows.map((row) =>
+            row.map((cell) => ({
+              ...cell,
+              runs: normalizeAndSanitizeTextRuns(cell.runs),
+            })),
+          ),
+        });
+        break;
+      case "image": {
+        const safeImg = validateSafeRasterImageDataUri(block.src);
+        if (!safeImg.ok) {
+          throw new DocumentEngineError(400, "UNSAFE_IMAGE_DATA_URI", safeImg.message);
+        }
+        const safeWidth =
+          typeof block.widthPx === "number" && Number.isInteger(block.widthPx) && block.widthPx >= 32 && block.widthPx <= 1600
+            ? block.widthPx
+            : undefined;
+        normalized.push({
+          id: block.id,
+          type: "image",
+          src: safeImg.src,
+          alt: normalizeDocumentText(block.alt ?? "").slice(0, 500),
+          ...(safeWidth !== undefined ? { widthPx: safeWidth } : {}),
+          ...(block.caption ? { caption: normalizeDocumentText(block.caption).slice(0, 500) } : {}),
+          ...(block.alignment ? { alignment: block.alignment } : {}),
+        });
+        break;
+      }
+      case "page_break":
+      case "linked_metric_placeholder":
+        normalized.push(structuredClone(block));
+        break;
+    }
+  }
+  return normalized;
 }
 
 export function createEmptyDocument(params: {
@@ -112,6 +208,7 @@ function marksEqual(a?: TextRun["marks"], b?: TextRun["marks"]): boolean {
     Boolean(a.bold) === Boolean(b.bold) &&
     Boolean(a.italic) === Boolean(b.italic) &&
     Boolean(a.underline) === Boolean(b.underline) &&
+    (a.href ?? "") === (b.href ?? "") &&
     (a.highlight ?? "") === (b.highlight ?? "") &&
     (a.fontFamily ?? "") === (b.fontFamily ?? "") &&
     (a.fontSizePt ?? 0) === (b.fontSizePt ?? 0) &&
@@ -634,6 +731,112 @@ export function computeDocumentRevisionDiff(
     },
     summary: { added, removed, modified, moved, unchanged },
     blocks: diffs,
+  };
+}
+
+export interface FindAndReplaceParams {
+  findText: string;
+  replaceText: string;
+  matchCase?: boolean;
+  wholeBlock?: boolean;
+  replaceAll?: boolean;
+  all?: boolean;
+  blockId?: string;
+}
+
+export interface FindAndReplaceResult {
+  document: StudioDocument;
+  matchCount: number;
+  replacedCount: number;
+  affectedBlockIds: string[];
+}
+
+/**
+ * Khmer-grapheme-safe find and replace across editable document blocks (`paragraph`, `heading`,
+ * `bullet_list`, `ordered_list`, `table`). Never splits Khmer coeng subscripts or combining vowels,
+ * and preserves untouched inline formatting and safe hyperlinks (`href`).
+ */
+export function findAndReplaceInDocument(
+  doc: StudioDocument,
+  params: FindAndReplaceParams,
+): FindAndReplaceResult {
+  const nextDoc = structuredClone(doc);
+  const normFind = normalizeDocumentText(params.findText);
+  const normReplace = normalizeDocumentText(params.replaceText);
+  if (!normFind) {
+    return {
+      document: nextDoc,
+      matchCount: 0,
+      replacedCount: 0,
+      affectedBlockIds: [],
+    };
+  }
+
+  const matchCase = params.matchCase === true;
+  const wholeBlock = params.wholeBlock === true;
+  const replaceAll = params.all ?? params.replaceAll ?? true;
+
+  let matchCount = 0;
+  let replacedCount = 0;
+  const affectedSet = new Set<string>();
+
+  const replaceRuns = (blockId: string, runs: TextRun[]): TextRun[] => {
+    const normalized = normalizeAndSanitizeTextRuns(runs);
+    const fullText = normalized.map((r) => r.text).join("");
+    const matches = findKhmerGraphemeMatches(fullText, normFind, { matchCase, wholeBlock });
+    if (matches.length === 0) return normalized;
+
+    matchCount += matches.length;
+    if (!replaceAll && replacedCount > 0) {
+      return normalized;
+    }
+
+    const targets = replaceAll ? matches : [matches[0]!];
+    let updated = normalized;
+    for (let i = targets.length - 1; i >= 0; i--) {
+      const m = targets[i]!;
+      updated = mutateBlockRunsText(updated, m.start, m.end, normReplace);
+      replacedCount += 1;
+    }
+    affectedSet.add(blockId);
+    return normalizeAndSanitizeTextRuns(updated);
+  };
+
+  for (const block of nextDoc.blocks) {
+    if (params.blockId && block.id !== params.blockId) continue;
+    switch (block.type) {
+      case "paragraph":
+      case "heading":
+        block.runs = replaceRuns(block.id, block.runs);
+        break;
+      case "bullet_list":
+      case "ordered_list":
+        block.items = block.items.map((itemRuns) => replaceRuns(block.id, itemRuns));
+        break;
+      case "table":
+        block.rows = block.rows.map((row) =>
+          row.map((cell) => ({
+            ...cell,
+            runs: replaceRuns(block.id, cell.runs),
+          })),
+        );
+        break;
+      case "page_break":
+      case "linked_metric_placeholder":
+      case "image":
+        break;
+    }
+  }
+
+  if (replacedCount > 0) {
+    nextDoc.updatedAt = new Date().toISOString();
+  }
+
+  return {
+    document: nextDoc,
+    matchCount,
+    replacedCount,
+    affectedBlockIds: Array.from(affectedSet),
   };
 }
 

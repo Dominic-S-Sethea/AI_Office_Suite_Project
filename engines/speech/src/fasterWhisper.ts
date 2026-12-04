@@ -60,7 +60,7 @@ export class FasterWhisperLocalAdapter implements SpeechRecognitionAdapter {
   readonly isMock = false;
 
   async transcribe(request: SpeechRecognitionRequest): Promise<SpeechRecognitionResult> {
-    if (process.env.ALLOW_LOCAL_FASTER_WHISPER !== "true" && process.env.ALLOW_LIVE_SPEECH_PROVIDERS !== "true") {
+    if (process.env.ALLOW_LOCAL_FASTER_WHISPER !== "true") {
       throw new SpeechProviderError(
         423,
         "LIVE_SPEECH_PROVIDER_NOT_AUTHORIZED",
@@ -150,7 +150,7 @@ export class FasterWhisperLocalAdapter implements SpeechRecognitionAdapter {
       const { stdout } = await execFileAsync(
         pythonPath,
         [workerScript, "--audio", wavPath, "--language", langCode, "--model", modelSize],
-        { timeout: 120_000, maxBuffer: 4 * 1024 * 1024, env: safeEnv },
+        { timeout: 120_000, maxBuffer: 4 * 1024 * 1024, env: safeEnv, windowsHide: true, shell: false },
       );
 
       const parsed = JSON.parse(stdout.trim()) as {

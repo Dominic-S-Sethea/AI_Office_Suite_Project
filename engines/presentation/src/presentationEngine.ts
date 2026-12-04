@@ -13,7 +13,7 @@ import type {
 import { assertCanPerform, assertTenantWorkspaceAccess } from "@ai-office-suite/authorization";
 import type { AuditStore } from "@ai-office-suite/audit";
 import { normalizeDocumentText } from "@ai-office-suite/document-engine";
-import { scanForPromptInjection } from "@ai-office-suite/validation";
+import { scanForPromptInjection, validateSafeImageDataUri } from "@ai-office-suite/validation";
 
 export const EMU_PER_INCH = 914400;
 
@@ -55,6 +55,19 @@ export function validateSlideGeometry(bounds: SlideGeometry, theme: Presentation
       "INVALID_SLIDE_GEOMETRY",
       `Slide element geometry (${bounds.xIn}, ${bounds.yIn}, ${bounds.wIn}x${bounds.hIn}) exceeds 16:9 canvas bounds.`,
     );
+  }
+}
+
+export function validateSlideImageDataUris(slides: readonly PresentationSlide[]): void {
+  for (const slide of slides) {
+    for (const el of slide.elements) {
+      if (el.type === "image") {
+        const check = validateSafeImageDataUri(el.dataUriBase64);
+        if (!check.ok) {
+          throw new PresentationEngineError(400, "UNSAFE_IMAGE_DATA_URI", check.message);
+        }
+      }
+    }
   }
 }
 
@@ -114,6 +127,12 @@ export function validatePresentationLayoutAndA11y(deck: StudioPresentation): Lay
 
     for (const el of slide.elements) {
       validateSlideGeometry(el.bounds, deck.theme);
+      if (el.type === "image") {
+        const imgCheck = validateSafeImageDataUri(el.dataUriBase64);
+        if (!imgCheck.ok) {
+          throw new PresentationEngineError(400, "UNSAFE_IMAGE_DATA_URI", imgCheck.message);
+        }
+      }
       if ((el.type === "image" || el.type === "chart") && !el.altText.trim()) {
         accessibilityIssues.push({
           slideId: slide.slideId,
@@ -547,6 +566,7 @@ export class PresentationWorkspaceStore {
   saveInitialDeck(actor: ActorContext, deck: StudioPresentation): StudioPresentation {
     assertCanPerform(actor, "document", "create");
     assertTenantWorkspaceAccess(actor, deck.tenantId, deck.workspaceId);
+    validateSlideImageDataUris(deck.slides);
     const clone = structuredClone(deck);
     this.decks.set(clone.presentationId, clone);
     this.history.set(clone.presentationId, [{ deck: structuredClone(clone) }]);
@@ -556,6 +576,7 @@ export class PresentationWorkspaceStore {
   updateDeckRevision(actor: ActorContext, deck: StudioPresentation): StudioPresentation {
     assertCanPerform(actor, "document", "write");
     assertTenantWorkspaceAccess(actor, deck.tenantId, deck.workspaceId);
+    validateSlideImageDataUris(deck.slides);
     const existing = this.decks.get(deck.presentationId);
     if (!existing) {
       throw new PresentationEngineError(404, "PRESENTATION_NOT_FOUND", `Presentation '${deck.presentationId}' not found.`);

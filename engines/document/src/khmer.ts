@@ -141,3 +141,71 @@ export function analyzeKhmerText(text: string): KhmerTextAnalysis {
     danglingCoengCount,
   };
 }
+
+export interface GraphemeMatchRange {
+  start: number;
+  end: number;
+  matchText: string;
+}
+
+/**
+ * Finds exact or case-insensitive matches aligned strictly to Khmer `Intl.Segmenter("km", { granularity: "grapheme" })`
+ * boundaries so base consonants are never matched inside coeng subscript or dependent-vowel clusters.
+ */
+export function findKhmerGraphemeMatches(
+  text: string,
+  findText: string,
+  options?: { matchCase?: boolean; wholeBlock?: boolean },
+): GraphemeMatchRange[] {
+  const normalizedText = normalizeDocumentText(text);
+  const normalizedQuery = normalizeDocumentText(findText);
+  if (!normalizedQuery) return [];
+
+  const matchCase = options?.matchCase === true;
+  if (options?.wholeBlock === true) {
+    const matches = matchCase
+      ? normalizedText === normalizedQuery
+      : normalizedText.toLocaleLowerCase() === normalizedQuery.toLocaleLowerCase();
+    return matches ? [{ start: 0, end: normalizedText.length, matchText: normalizedText }] : [];
+  }
+
+  const textClusters = segmentKhmerGraphemes(normalizedText);
+  const queryClusters = segmentKhmerGraphemes(normalizedQuery);
+  if (queryClusters.length === 0 || textClusters.length < queryClusters.length) {
+    return [];
+  }
+
+  const normalizedQuerySegments = queryClusters.map((c) =>
+    matchCase ? c.segment : c.segment.toLocaleLowerCase(),
+  );
+  const normalizedTextSegments = textClusters.map((c) =>
+    matchCase ? c.segment : c.segment.toLocaleLowerCase(),
+  );
+
+  const ranges: GraphemeMatchRange[] = [];
+  let i = 0;
+  while (i <= textClusters.length - queryClusters.length) {
+    let matched = true;
+    for (let j = 0; j < normalizedQuerySegments.length; j++) {
+      if (normalizedTextSegments[i + j] !== normalizedQuerySegments[j]) {
+        matched = false;
+        break;
+      }
+    }
+    if (matched) {
+      const first = textClusters[i]!;
+      const last = textClusters[i + queryClusters.length - 1]!;
+      const start = first.index;
+      const end = last.index + last.segment.length;
+      ranges.push({
+        start,
+        end,
+        matchText: normalizedText.slice(start, end),
+      });
+      i += queryClusters.length;
+    } else {
+      i += 1;
+    }
+  }
+  return ranges;
+}

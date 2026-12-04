@@ -1,6 +1,7 @@
 import PptxGenJS from "pptxgenjs";
 import type { StudioPresentation } from "@ai-office-suite/shared-contracts";
-import type { ExportDisclosurePolicy, ExportDisclosureReport } from "./presentationEngine.ts";
+import { validateSafeImageDataUri } from "@ai-office-suite/validation";
+import { PresentationEngineError, type ExportDisclosurePolicy, type ExportDisclosureReport } from "./presentationEngine.ts";
 
 function cleanHex(hex: string | undefined, fallback = "0F172A"): string {
   const trimmed = (hex ?? "").trim().replace(/^#/, "");
@@ -76,8 +77,12 @@ export async function exportPresentationToPptxBuffer(
           valign: "top",
         });
       } else if (el.type === "image") {
+        const imgCheck = validateSafeImageDataUri(el.dataUriBase64);
+        if (!imgCheck.ok) {
+          throw new PresentationEngineError(400, "UNSAFE_IMAGE_DATA_URI", imgCheck.message);
+        }
         slide.addImage({
-          data: el.dataUriBase64,
+          data: imgCheck.src,
           x: xIn,
           y: yIn,
           w: wIn,

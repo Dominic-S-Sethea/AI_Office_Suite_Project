@@ -5,6 +5,23 @@ import type {
   TextAlignment,
   TextRun,
 } from "@ai-office-suite/shared-contracts";
+import { findKhmerGraphemeMatches, normalizeDocumentText, type GraphemeMatchRange } from "./khmer.ts";
+import {
+  isSafeDocumentHref,
+  MAX_DOCUMENT_IMAGE_BYTES,
+  sanitizeDocumentHref,
+  validateSafeRasterImageDataUri,
+} from "./safety.ts";
+
+export {
+  findKhmerGraphemeMatches,
+  isSafeDocumentHref,
+  MAX_DOCUMENT_IMAGE_BYTES,
+  normalizeDocumentText,
+  sanitizeDocumentHref,
+  validateSafeRasterImageDataUri,
+  type GraphemeMatchRange,
+};
 
 export interface TiptapNode {
   type: string;
@@ -29,6 +46,15 @@ function runsToTiptapNodes(runs: TextRun[]): TiptapNode[] {
     if (run.marks?.bold) marks.push({ type: "bold" });
     if (run.marks?.italic) marks.push({ type: "italic" });
     if (run.marks?.underline) marks.push({ type: "underline" });
+    if (run.marks?.href) {
+      const safeHref = sanitizeDocumentHref(run.marks.href);
+      if (safeHref) {
+        marks.push({
+          type: "link",
+          attrs: { href: safeHref, target: "_blank", rel: "noopener noreferrer" },
+        });
+      }
+    }
     if (run.marks?.highlight) marks.push({ type: "highlight", attrs: { color: run.marks.highlight } });
     if (run.marks?.fontFamily || run.marks?.color || typeof run.marks?.fontSizePt === "number") {
       marks.push({
@@ -108,6 +134,21 @@ export function toTiptapJson(doc: StudioDocument): TiptapNode {
           metric: structuredClone(block.metric),
         },
       });
+    } else if (block.type === "image") {
+      const safeImg = validateSafeRasterImageDataUri(block.src);
+      if (safeImg.ok) {
+        content.push({
+          type: "image",
+          attrs: {
+            blockId: block.id,
+            src: safeImg.src,
+            alt: normalizeDocumentText(block.alt ?? ""),
+            ...(typeof block.widthPx === "number" ? { widthPx: block.widthPx } : {}),
+            ...(block.caption ? { caption: normalizeDocumentText(block.caption) } : {}),
+            ...(block.alignment ? { alignment: block.alignment } : {}),
+          },
+        });
+      }
     }
   }
   return { type: "doc", content };
@@ -153,6 +194,10 @@ function tiptapInlineToRuns(nodes?: TiptapNode[]): TextRun[] {
       if (m.type === "bold") marks.bold = true;
       if (m.type === "italic") marks.italic = true;
       if (m.type === "underline") marks.underline = true;
+      if (m.type === "link") {
+        const safeHref = sanitizeDocumentHref(m.attrs?.href);
+        if (safeHref) marks.href = safeHref;
+      }
       if (m.type === "highlight") marks.highlight = clampMarkString(m.attrs?.color, 40) ?? "#fef08a";
       if (m.type === "textStyle") {
         if (typeof m.attrs?.fontFamily === "string") {
@@ -207,6 +252,8 @@ function mapTiptapNodeTypeToBlockType(nodeType: string): DocumentBlock["type"] |
       return "page_break";
     case "linkedMetricPlaceholder":
       return "linked_metric_placeholder";
+    case "image":
+      return "image";
     default:
       return null;
   }
@@ -335,6 +382,31 @@ export function fromTiptapJson(
       });
     } else if (node.type === "horizontalRule") {
       blocks.push({ id: candidateId, type: "page_break" });
+    } else if (node.type === "image") {
+      const safeImg = validateSafeRasterImageDataUri(node.attrs?.src);
+      if (!safeImg.ok) continue;
+      const rawWidth = Number(node.attrs?.widthPx);
+      const widthPx =
+        Number.isInteger(rawWidth) && rawWidth >= 32 && rawWidth <= 1600 ? rawWidth : undefined;
+      const rawAlt = typeof node.attrs?.alt === "string" ? normalizeDocumentText(node.attrs.alt).slice(0, 500) : "";
+      const rawCaption =
+        typeof node.attrs?.caption === "string" && node.attrs.caption.trim()
+          ? normalizeDocumentText(node.attrs.caption.trim()).slice(0, 500)
+          : undefined;
+      const rawAlign = node.attrs?.alignment;
+      const alignment: TextAlignment | undefined =
+        rawAlign === "left" || rawAlign === "center" || rawAlign === "right" || rawAlign === "justify"
+          ? rawAlign
+          : undefined;
+      blocks.push({
+        id: candidateId,
+        type: "image",
+        src: safeImg.src,
+        alt: rawAlt,
+        ...(widthPx !== undefined ? { widthPx } : {}),
+        ...(rawCaption !== undefined ? { caption: rawCaption } : {}),
+        ...(alignment !== undefined ? { alignment } : {}),
+      });
     }
   }
   return blocks;

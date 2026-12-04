@@ -1,13 +1,18 @@
 import { randomUUID } from "node:crypto";
 import type {
   DocumentBlock,
+  ImageBlock,
   ImportDiagnostics,
   StudioDocument,
   TableCell,
   TextRun,
 } from "@ai-office-suite/shared-contracts";
 import { normalizeDocumentText } from "@ai-office-suite/document-engine";
-import { inspectAndExtractOoxmlZip } from "@ai-office-suite/validation";
+import {
+  inspectAndExtractOoxmlZip,
+  isSafeDocumentHref,
+  validateSafeImageDataUri,
+} from "@ai-office-suite/validation";
 import mammoth from "mammoth";
 
 export class DocxImportError extends Error {
@@ -49,14 +54,49 @@ function stripTags(html: string): string {
   return decodeHtmlEntities(html.replace(/<[^>]+>/g, ""));
 }
 
+function extractSafeHrefAttr(openTag: string): string | undefined {
+  const m = openTag.match(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+  if (!m) return undefined;
+  const decoded = decodeHtmlEntities(m[1] ?? m[2] ?? m[3] ?? "").trim();
+  return isSafeDocumentHref(decoded) ? decoded : undefined;
+}
+
+function parseImgTagToBlock(imgTag: string): ImageBlock | null {
+  const srcMatch = imgTag.match(/\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+  if (!srcMatch) return null;
+  const decodedSrc = decodeHtmlEntities(srcMatch[1] ?? srcMatch[2] ?? "").trim();
+  const validated = validateSafeImageDataUri(decodedSrc);
+  if (!validated.ok) return null;
+
+  const altMatch = imgTag.match(/\balt\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+  const alt = altMatch
+    ? normalizeDocumentText(decodeHtmlEntities(altMatch[1] ?? altMatch[2] ?? "")).slice(0, 500)
+    : "";
+
+  const widthMatch = imgTag.match(/\bwidth\s*=\s*(?:"(\d+)"|'(\d+)'|(\d+))/i);
+  const parsedWidth = widthMatch ? Number.parseInt(widthMatch[1] ?? widthMatch[2] ?? widthMatch[3] ?? "", 10) : NaN;
+  const widthPx =
+    Number.isInteger(parsedWidth) && parsedWidth >= 32 && parsedWidth <= 1600 ? parsedWidth : undefined;
+
+  return {
+    id: `img_${randomUUID().slice(0, 8)}`,
+    type: "image",
+    src: validated.src,
+    alt,
+    ...(widthPx !== undefined ? { widthPx } : {}),
+    alignment: "left",
+  };
+}
+
 function parseInlineRuns(htmlFragment: string): TextRun[] {
   const runs: TextRun[] = [];
-  // Simple deterministic inline scanner for <strong>, <em>, <u>
-  const tokenRegex = /(<\/?(?:strong|b|em|i|u)\b[^>]*>)/gi;
+  // Simple deterministic inline scanner for <strong>, <em>, <u>, <a href="...">
+  const tokenRegex = /(<\/?(?:strong|b|em|i|u|a)\b[^>]*>)/gi;
   const parts = htmlFragment.split(tokenRegex);
   let bold = false;
   let italic = false;
   let underline = false;
+  let activeHref: string | undefined;
 
   for (const part of parts) {
     if (!part) continue;
@@ -73,6 +113,10 @@ function parseInlineRuns(htmlFragment: string): TextRun[] {
       underline = true;
     } else if (lower === "</u>") {
       underline = false;
+    } else if (lower.startsWith("<a")) {
+      activeHref = extractSafeHrefAttr(part);
+    } else if (lower === "</a>") {
+      activeHref = undefined;
     } else {
       const clean = normalizeDocumentText(stripTags(part));
       if (clean.length > 0) {
@@ -80,6 +124,7 @@ function parseInlineRuns(htmlFragment: string): TextRun[] {
         if (bold) marks.bold = true;
         if (italic) marks.italic = true;
         if (underline) marks.underline = true;
+        if (activeHref) marks.href = activeHref;
         runs.push({
           text: clean,
           ...(Object.keys(marks).length > 0 ? { marks } : {}),
@@ -95,7 +140,7 @@ function extractBalancedElements(
   tagFilter: Set<string>,
 ): Array<{ tag: string; inner: string; attrs: string }> {
   const results: Array<{ tag: string; inner: string; attrs: string }> = [];
-  const tagRe = /<\/?(h[1-6]|p|ul|ol|table|li|tr|td|th)\b([^>]*)>/gi;
+  const tagRe = /<\/?(h[1-6]|p|ul|ol|table|li|tr|td|th|img)\b([^>]*)>/gi;
   const stack: Array<{ tag: string; attrs: string; innerStart: number }> = [];
   let match: RegExpExecArray | null;
 
@@ -104,7 +149,14 @@ function extractBalancedElements(
     const tag = (match[1] ?? "").toLowerCase();
     const attrs = match[2] ?? "";
     const isClosing = raw.startsWith("</");
-    const isSelfClosing = raw.endsWith("/>");
+    const isSelfClosing = raw.endsWith("/>") || tag === "img";
+
+    if (!isClosing && tag === "img") {
+      if (stack.length === 0 && tagFilter.has("img")) {
+        results.push({ tag: "img", attrs, inner: raw });
+      }
+      continue;
+    }
 
     if (!isClosing && !isSelfClosing) {
       if (stack.length === 0) {
@@ -154,12 +206,15 @@ export function htmlToStudioBlocks(html: string): DocumentBlock[] {
   const blocks: DocumentBlock[] = [];
   const topBlocks = extractBalancedElements(
     html,
-    new Set(["h1", "h2", "h3", "h4", "h5", "h6", "p", "ul", "ol", "table"]),
+    new Set(["h1", "h2", "h3", "h4", "h5", "h6", "p", "ul", "ol", "table", "img"]),
   );
 
   for (const el of topBlocks) {
     const { tag, inner } = el;
-    if (tag.startsWith("h")) {
+    if (tag === "img") {
+      const imgBlock = parseImgTagToBlock(inner);
+      if (imgBlock) blocks.push(imgBlock);
+    } else if (tag.startsWith("h")) {
       const parsedLevel = Number.parseInt(tag.slice(1), 10);
       const level = (parsedLevel >= 1 && parsedLevel <= 3 ? parsedLevel : 3) as 1 | 2 | 3;
       blocks.push({
@@ -170,14 +225,23 @@ export function htmlToStudioBlocks(html: string): DocumentBlock[] {
         runs: parseInlineRuns(inner),
       });
     } else if (tag === "p") {
-      const runs = parseInlineRuns(inner);
-      if (runs.some((r) => r.text.trim().length > 0)) {
-        blocks.push({
-          id: `blk_${randomUUID().slice(0, 8)}`,
-          type: "paragraph",
-          alignment: "left",
-          runs,
-        });
+      const segments = inner.split(/(<img\b[^>]*\/?>)/gi);
+      for (const segment of segments) {
+        if (!segment) continue;
+        if (/^<img\b/i.test(segment)) {
+          const imgBlock = parseImgTagToBlock(segment);
+          if (imgBlock) blocks.push(imgBlock);
+          continue;
+        }
+        const runs = parseInlineRuns(segment);
+        if (runs.some((r) => r.text.trim().length > 0)) {
+          blocks.push({
+            id: `blk_${randomUUID().slice(0, 8)}`,
+            type: "paragraph",
+            alignment: "left",
+            runs,
+          });
+        }
       }
     } else if (tag === "ul" || tag === "ol") {
       const items: TextRun[][] = [];
@@ -264,7 +328,10 @@ export async function importFromDocxBuffer(params: {
   if (/<w:sdt\b/i.test(documentXml)) {
     unsupportedFeatures.push("Structured content controls (<w:sdt>)");
   }
-  if (/<w:drawing\b|<v:shape\b/i.test(documentXml)) {
+  if (
+    /<wp:anchor\b|<v:shape\b/i.test(documentXml) ||
+    (/<w:drawing\b/i.test(documentXml) && !/<pic:pic\b/i.test(documentXml))
+  ) {
     unsupportedFeatures.push("Floating shapes or embedded drawings");
   }
   const relEntries = entryNames.filter((n) => n.endsWith(".rels"));

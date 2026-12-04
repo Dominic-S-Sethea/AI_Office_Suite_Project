@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import type { DocumentBlock, StudioDocument, TextRun } from "@ai-office-suite/shared-contracts";
-import { escapeHtml } from "@ai-office-suite/validation";
+import { escapeHtml, isSafeDocumentHref, validateSafeImageDataUri } from "@ai-office-suite/validation";
 
 const execFileAsync = promisify(execFile);
 
@@ -231,7 +231,12 @@ function renderRunsHtml(runs: TextRun[]): string {
       if (run.marks?.underline) styles.push("text-decoration: underline");
       if (run.marks?.bold) content = `<strong>${content}</strong>`;
       if (run.marks?.italic) content = `<em>${content}</em>`;
-      return styles.length > 0 ? `<span style="${styles.join("; ")}">${content}</span>` : content;
+      const styled = styles.length > 0 ? `<span style="${styles.join("; ")}">${content}</span>` : content;
+      const safeHref = run.marks?.href && isSafeDocumentHref(run.marks.href) ? run.marks.href.trim() : null;
+      if (safeHref) {
+        return `<a href="${escapeHtml(safeHref)}" target="_blank" rel="noopener noreferrer">${styled}</a>`;
+      }
+      return styled;
     })
     .join("");
 }
@@ -279,6 +284,24 @@ function renderBlockHtml(block: DocumentBlock): string {
       return `<div class="page-break"></div>`;
     case "linked_metric_placeholder":
       return `<div class="metric-pill"><strong>${escapeHtml(block.metric.displayLabel)}:</strong> ${escapeHtml(block.metric.cachedFormattedValue)} <span>(${escapeHtml(block.metric.reportingPeriod)} · ${escapeHtml(block.metric.mode)})</span></div>`;
+    case "image": {
+      const safeImg = validateSafeImageDataUri(block.src);
+      if (!safeImg.ok) {
+        return `<div class="metric-pill">Blocked unsafe image</div>`;
+      }
+      const safeAlign = sanitizeAlignment(block.alignment);
+      const safeWidth =
+        typeof block.widthPx === "number" &&
+        Number.isInteger(block.widthPx) &&
+        block.widthPx >= 32 &&
+        block.widthPx <= 1600
+          ? `width:${block.widthPx}px;`
+          : "";
+      const captionHtml = block.caption
+        ? `<figcaption class="doc-image-caption">${escapeHtml(block.caption)}</figcaption>`
+        : "";
+      return `<figure class="doc-image" style="text-align:${safeAlign};"><img src="${escapeHtml(safeImg.src)}" alt="${escapeHtml(block.alt ?? "")}" style="max-width:100%;${safeWidth}height:auto;" />${captionHtml}</figure>`;
+    }
   }
 }
 
@@ -298,6 +321,11 @@ export function resolveLocalFontFacesCss(): string {
     },
     {
       family: "Kantumruy Pro",
+      weight: 400,
+      file: path.join(workspaceRoot, "node_modules", "@fontsource", "kantumruy-pro", "files", "kantumruy-pro-khmer-400-normal.woff2"),
+    },
+    {
+      family: "Kantumruy Pro",
       weight: 700,
       file: path.join(workspaceRoot, "node_modules", "@fontsource", "kantumruy-pro", "files", "kantumruy-pro-khmer-700-normal.woff2"),
     },
@@ -305,6 +333,11 @@ export function resolveLocalFontFacesCss(): string {
       family: "Inter",
       weight: 400,
       file: path.join(workspaceRoot, "node_modules", "@fontsource", "inter", "files", "inter-latin-400-normal.woff2"),
+    },
+    {
+      family: "Inter",
+      weight: 700,
+      file: path.join(workspaceRoot, "node_modules", "@fontsource", "inter", "files", "inter-latin-700-normal.woff2"),
     },
   ];
 
@@ -346,7 +379,8 @@ export function buildPrintableHtml(doc: StudioDocument): string {
     body {
       font-family: 'Inter', 'Noto Sans Khmer', 'Khmer OS Battambang', 'Leelawadee UI', sans-serif;
       font-size: 11pt;
-      line-height: 1.65;
+      line-height: 1.8;
+      letter-spacing: 0;
       color: #0f172a;
       overflow-wrap: break-word;
       word-break: normal;
@@ -372,12 +406,16 @@ export function buildPrintableHtml(doc: StudioDocument): string {
       color: #0f172a;
       margin-top: 16px;
       margin-bottom: 8px;
-      line-height: 1.4;
+      line-height: 1.65;
+      letter-spacing: 0;
     }
     h1 { font-size: 18pt; }
     h2 { font-size: 14pt; }
     h3 { font-size: 12pt; }
     p { margin: 0 0 10px 0; }
+    a { color: #1d4ed8; text-decoration: underline; overflow-wrap: anywhere; }
+    figure.doc-image { margin: 12px 0; break-inside: avoid; }
+    figcaption.doc-image-caption { font-size: 9.5pt; color: #475569; margin-top: 4px; }
     table { width: 100%; border-collapse: collapse; margin: 12px 0; }
     th, td { border: 1px solid #cbd5e1; padding: 6px 10px; text-align: left; vertical-align: top; }
     th { background-color: #f1f5f9; font-weight: 600; }
@@ -452,7 +490,7 @@ export async function exportToPdfBuffer(doc: StudioDocument): Promise<PdfExportR
           `--print-to-pdf=${pdfPath}`,
           fileUrl,
         ],
-        { timeout: 25_000, windowsHide: true, env: buildSanitizedSubprocessEnv(tmpDir) },
+        { timeout: 25_000, windowsHide: true, shell: false, env: buildSanitizedSubprocessEnv(tmpDir) },
       );
     } catch (err) {
       throw new PdfExportError(
@@ -513,7 +551,7 @@ export async function renderDocumentScreenshot(
           `--screenshot=${path.resolve(outputPngPath)}`,
           fileUrl,
         ],
-        { timeout: 25_000, windowsHide: true, env: buildSanitizedSubprocessEnv(tmpDir) },
+        { timeout: 25_000, windowsHide: true, shell: false, env: buildSanitizedSubprocessEnv(tmpDir) },
       );
     } catch (err) {
       throw new PdfExportError(

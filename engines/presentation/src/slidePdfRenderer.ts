@@ -185,7 +185,7 @@ export async function exportPresentationPdf(deck: StudioPresentation): Promise<{
           `--print-to-pdf=${pdfPath}`,
           fileUrl,
         ],
-        { timeout: 25_000, windowsHide: true, env: buildSanitizedSubprocessEnv(tmpDir) },
+        { timeout: 25_000, windowsHide: true, shell: false, env: buildSanitizedSubprocessEnv(tmpDir) },
       );
     } catch (err) {
       throw new PdfExportError(
@@ -229,7 +229,7 @@ export async function renderPresentationSlideScreenshot(
           `--screenshot=${path.resolve(outputPngPath)}`,
           fileUrl,
         ],
-        { timeout: 25_000, windowsHide: true, env: buildSanitizedSubprocessEnv(tmpDir) },
+        { timeout: 25_000, windowsHide: true, shell: false, env: buildSanitizedSubprocessEnv(tmpDir) },
       );
     } catch (err) {
       throw new PdfExportError(

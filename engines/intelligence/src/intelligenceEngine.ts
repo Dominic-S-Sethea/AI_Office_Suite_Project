@@ -16,7 +16,7 @@ import type {
 } from "@ai-office-suite/shared-contracts";
 import { assertCanPerform, assertTenantWorkspaceAccess } from "@ai-office-suite/authorization";
 import type { AuditStore } from "@ai-office-suite/audit";
-import { scanForUnsafeAnalyticalInput } from "@ai-office-suite/validation";
+import { escapeSafeCsvCell, scanForUnsafeAnalyticalInput } from "@ai-office-suite/validation";
 import {
   BusinessAnalysisEngine,
   formatCurrencyOrRatioDisplay,
@@ -800,14 +800,22 @@ export class IntelligenceStudioEngine {
             errorDetail: "Column 'grossSales' restricted by DataScopePolicy.",
             metricResults: {},
           },
-      vis_kpi_op_profit: {
-        visualId: "vis_kpi_op_profit",
-        state: "ready",
-        metricResults: {
-          "FIN-OPERATING-PROFIT": opProfit,
-          "FIN-OPERATING-MARGIN": opMargin,
-        },
-      },
+      vis_kpi_op_profit:
+        canSeeGrossSales && canSeeCosts
+          ? {
+              visualId: "vis_kpi_op_profit",
+              state: "ready",
+              metricResults: {
+                "FIN-OPERATING-PROFIT": opProfit,
+                "FIN-OPERATING-MARGIN": opMargin,
+              },
+            }
+          : {
+              visualId: "vis_kpi_op_profit",
+              state: "suppressed",
+              errorDetail: "Required columns ('grossSales', 'cogs'/'opex') restricted by DataScopePolicy.",
+              metricResults: {},
+            },
       vis_chart_dept_revenue: canSeeGrossSales
         ? {
             visualId: "vis_chart_dept_revenue",
@@ -1179,11 +1187,7 @@ export class IntelligenceStudioEngine {
       );
     }
 
-    const csvEscape = (raw: string): string => {
-      const dangerous = /^[\s\x00-\x1f]*[=+\-@]|^[\t\r]/.test(raw);
-      const safe = dangerous ? `'${raw}` : raw;
-      return /[",\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
-    };
+    const csvEscape = (raw: string): string => escapeSafeCsvCell(raw).cell;
 
     const lines: string[] = [
       "metric,scope,dataset_version,value,unit,provenance_id",

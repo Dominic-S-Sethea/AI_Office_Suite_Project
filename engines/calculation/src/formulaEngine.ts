@@ -4,7 +4,7 @@ import type {
   SpreadsheetCellRecord,
   SpreadsheetWorkbook,
 } from "@ai-office-suite/shared-contracts";
-import { ExactDecimalError, parseExactDecimalToMinorUnits } from "@ai-office-suite/validation";
+import { ExactDecimalError, parseExactDecimalToMinorUnits, roundExactQuotient } from "@ai-office-suite/validation";
 
 export interface CellEvalResult {
   value: CellStoredValue | { error: ExcelErrorValue; detail?: string };
@@ -78,6 +78,102 @@ const MAX_EXPANDED_RANGE_CELLS = 250_000;
 const MAX_EXPR_DEPTH = 64;
 const MAX_CELL_STACK_DEPTH = 256;
 const MAX_WORKBOOK_EVAL_STEPS = 2_000_000;
+
+const CALC_SCALE = 15;
+const CALC_SCALE_POW = 10n ** 15n;
+const CALC_MAX_ABS = 10n ** 50n;
+
+function scaledBigIntToNumber(scaled: bigint, scale = CALC_SCALE): number {
+  if (scaled === 0n) return 0;
+  const neg = scaled < 0n;
+  const absStr = (neg ? -scaled : scaled).toString().padStart(scale + 1, "0");
+  const splitIdx = absStr.length - scale;
+  const intPart = absStr.slice(0, splitIdx);
+  const fracPart = absStr.slice(splitIdx).replace(/0+$/, "");
+  const numStr = fracPart ? `${neg ? "-" : ""}${intPart}.${fracPart}` : `${neg ? "-" : ""}${intPart}`;
+  return Number(numStr);
+}
+
+function exactAddSub(left: number, right: number, op: "+" | "-"): number | { error: ExcelErrorValue } {
+  if (!Number.isFinite(left) || !Number.isFinite(right)) return { error: "#NUM!" };
+  if (Number.isSafeInteger(left) && Number.isSafeInteger(right) && Math.abs(left) <= 4e15 && Math.abs(right) <= 4e15) {
+    return op === "+" ? left + right : left - right;
+  }
+  try {
+    const a = parseExactDecimalToMinorUnits(left, CALC_SCALE, CALC_MAX_ABS, "HALF_UP");
+    const b = parseExactDecimalToMinorUnits(right, CALC_SCALE, CALC_MAX_ABS, "HALF_UP");
+    const out = scaledBigIntToNumber(op === "+" ? a + b : a - b);
+    return Number.isFinite(out) ? out : { error: "#NUM!" };
+  } catch {
+    const raw = op === "+" ? left + right : left - right;
+    return Number.isFinite(raw) ? raw : { error: "#NUM!" };
+  }
+}
+
+function exactMul(left: number, right: number): number | { error: ExcelErrorValue } {
+  if (!Number.isFinite(left) || !Number.isFinite(right)) return { error: "#NUM!" };
+  if (left === 0 || right === 0) return 0;
+  if (Number.isSafeInteger(left) && Number.isSafeInteger(right) && Math.abs(left) <= 1e7 && Math.abs(right) <= 1e7) {
+    return left * right;
+  }
+  try {
+    const a = parseExactDecimalToMinorUnits(left, CALC_SCALE, CALC_MAX_ABS, "HALF_UP");
+    const b = parseExactDecimalToMinorUnits(right, CALC_SCALE, CALC_MAX_ABS, "HALF_UP");
+    const scaledProd = roundExactQuotient(a * b, CALC_SCALE_POW, "HALF_UP");
+    const out = scaledBigIntToNumber(scaledProd);
+    return Number.isFinite(out) ? out : { error: "#NUM!" };
+  } catch {
+    const prod = left * right;
+    return Number.isFinite(prod) ? prod : { error: "#NUM!" };
+  }
+}
+
+function exactDiv(left: number, right: number): number | { error: ExcelErrorValue } {
+  if (!Number.isFinite(left) || !Number.isFinite(right)) return { error: "#NUM!" };
+  if (right === 0) return { error: "#DIV/0!" };
+  if (left === 0) return 0;
+  try {
+    const a = parseExactDecimalToMinorUnits(left, CALC_SCALE, CALC_MAX_ABS, "HALF_UP");
+    const b = parseExactDecimalToMinorUnits(right, CALC_SCALE, CALC_MAX_ABS, "HALF_UP");
+    if (b === 0n) return { error: "#DIV/0!" };
+    const quot = roundExactQuotient(a * CALC_SCALE_POW, b, "HALF_UP");
+    const out = scaledBigIntToNumber(quot);
+    return Number.isFinite(out) ? out : { error: "#NUM!" };
+  } catch {
+    const quot = left / right;
+    return Number.isFinite(quot) ? quot : { error: "#NUM!" };
+  }
+}
+
+function exactSum(nums: readonly number[]): number | { error: ExcelErrorValue } {
+  if (nums.length === 0) return 0;
+  let allSafeSmallInts = nums.length <= 10_000;
+  if (allSafeSmallInts) {
+    for (let i = 0; i < nums.length; i++) {
+      const n = nums[i]!;
+      if (!Number.isSafeInteger(n) || Math.abs(n) > 1e11) {
+        allSafeSmallInts = false;
+        break;
+      }
+    }
+  }
+  if (allSafeSmallInts) {
+    let acc = 0;
+    for (let i = 0; i < nums.length; i++) acc += nums[i]!;
+    return acc;
+  }
+  try {
+    let total = 0n;
+    for (let i = 0; i < nums.length; i++) {
+      total += parseExactDecimalToMinorUnits(nums[i]!, CALC_SCALE, CALC_MAX_ABS, "HALF_UP");
+    }
+    const out = scaledBigIntToNumber(total);
+    return Number.isFinite(out) ? out : { error: "#NUM!" };
+  } catch {
+    const raw = nums.reduce((a, b) => a + b, 0);
+    return Number.isFinite(raw) ? raw : { error: "#NUM!" };
+  }
+}
 
 function roundNumberHalfUp(n: number, digits: number): number | { error: ExcelErrorValue } {
   if (!Number.isFinite(n)) return { error: "#NUM!" };
@@ -389,8 +485,12 @@ export function recalculateWorkbook(workbook: SpreadsheetWorkbook): {
       }
       const nums = values.filter((v): v is number => typeof v === "number");
       if (fn === "COUNT") return nums.length;
-      if (fn === "SUM") return nums.reduce((acc, n) => acc + n, 0);
-      if (fn === "AVERAGE") return nums.length === 0 ? { error: "#DIV/0!" } : nums.reduce((a, b) => a + b, 0) / nums.length;
+      if (fn === "SUM") return exactSum(nums);
+      if (fn === "AVERAGE") {
+        if (nums.length === 0) return { error: "#DIV/0!" };
+        const summed = exactSum(nums);
+        return typeof summed === "number" ? exactDiv(summed, nums.length) : summed;
+      }
       if (fn === "MIN") return nums.length === 0 ? 0 : Math.min(...nums);
       if (fn === "MAX") return nums.length === 0 ? 0 : Math.max(...nums);
     }
@@ -426,7 +526,7 @@ export function recalculateWorkbook(workbook: SpreadsheetWorkbook): {
       }
       const sumCells = fn === "SUMIF" && argsRaw[2] ? expandRange(argsRaw[2], sheetName) : rangeCells;
       if (!sumCells) return { error: "#VALUE!" };
-      let total = 0;
+      const matchedNums: number[] = [];
       let count = 0;
       for (let i = 0; i < rangeCells.length; i++) {
         if (evalSteps >= MAX_WORKBOOK_EVAL_STEPS) {
@@ -440,12 +540,12 @@ export function recalculateWorkbook(workbook: SpreadsheetWorkbook): {
             if (targetCell) {
               const targetVal = evalCell(targetCell.sheet, targetCell.addr, stack);
               if (isExcelError(targetVal)) return targetVal;
-              if (typeof targetVal === "number") total += targetVal;
+              if (typeof targetVal === "number") matchedNums.push(targetVal);
             }
           }
         }
       }
-      return fn === "COUNTIF" ? count : total;
+      return fn === "COUNTIF" ? count : exactSum(matchedNums);
     }
 
     if (fn === "VLOOKUP") {
@@ -634,8 +734,7 @@ export function recalculateWorkbook(workbook: SpreadsheetWorkbook): {
       const right = toNumber(evalExpr(addSplit.right, sheetName, stack, _originKey, depth + 1));
       if (typeof left !== "number") return left;
       if (typeof right !== "number") return right;
-      const result = addSplit.op === "+" ? left + right : left - right;
-      return Number.isFinite(result) ? result : { error: "#NUM!" };
+      return exactAddSub(left, right, addSplit.op as "+" | "-");
     }
 
     // Multiplication / Division at top level
@@ -646,12 +745,9 @@ export function recalculateWorkbook(workbook: SpreadsheetWorkbook): {
       if (typeof left !== "number") return left;
       if (typeof right !== "number") return right;
       if (mulSplit.op === "/") {
-        if (right === 0) return { error: "#DIV/0!" };
-        const quot = left / right;
-        return Number.isFinite(quot) ? quot : { error: "#NUM!" };
+        return exactDiv(left, right);
       }
-      const prod = left * right;
-      return Number.isFinite(prod) ? prod : { error: "#NUM!" };
+      return exactMul(left, right);
     }
 
     // Exponentiation
