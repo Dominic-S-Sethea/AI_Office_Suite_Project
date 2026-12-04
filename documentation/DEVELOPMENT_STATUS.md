@@ -32,7 +32,7 @@
 - `npm run typecheck`: **PASS** — `tsc -p tsconfig.typecheck.json --noEmit` exited `0` (`0` errors).
 - `npm run build`: **PASS** — `build:api` + `build:workers` + `build:mcp-gemini` + `build:web` cleanly built.
 - `npm run bench:check`: **PASS** — `duckdb_50k`, `polars_50k`, `pipeline_10k`, and `spreadsheet_5k` within budget with DuckDB/Polars parity & reconciliation output assertions.
-- `npm test`: **55 Total Test Files (`49` `.test.ts` + `6` `.test.tsx`) / `328` Tests** (`323` passed / `5` live-PG16 skipped locally when `TEST_POSTGRES_URL` is unset; CI `postgres16-rls` executes all live PG16 suites with `REQUIRE_LIVE_PG=true` and `0` skips). Includes all `48` baseline/WP/R2/MCP-gateway/M1–M6 suites plus all `7` Stage 1–3 suites: `power-bi-dashboard-diagrams`, `ui-platform-routes`, `theme-engine-and-appearance`, `ux-modules-suite`, `data-analysis-explorer`, `ux-telemetry-routes`, and `ux-telemetry-client-and-ui`.
+- `npm test`: **55 Total Test Files (`49` `.test.ts` + `6` `.test.tsx`) / `349` Tests** (`344` passed / `5` live-PG16 skipped locally when `TEST_POSTGRES_URL` is unset; CI `postgres16-rls` and local Docker PG16 verification execute all `5/5` live PG16 tests with `REQUIRE_LIVE_PG=true` and `0` skips). Includes all `48` baseline/WP/R2/MCP-gateway/M1–M6 suites plus all `7` Stage 1–3 suites: `power-bi-dashboard-diagrams`, `ui-platform-routes`, `theme-engine-and-appearance`, `ux-modules-suite`, `data-analysis-explorer`, `ux-telemetry-routes`, and `ux-telemetry-client-and-ui`.
 
 ## 3. Open Gates & External Blockers (Pending `APPROVAL-03..07`)
 
