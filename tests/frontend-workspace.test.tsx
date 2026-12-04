@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { StudioDocument } from "@ai-office-suite/shared-contracts";
 import { fromTiptapJson, toTiptapJson, type TiptapNode } from "@ai-office-suite/document-engine/tiptap-codec";
 import { DocumentEditor } from "../apps/web/src/components/DocumentEditor.tsx";
@@ -90,6 +90,16 @@ const sampleBilingualDoc: StudioDocument = {
 describe("Wave 1 Frontend & Tiptap Codec Verification (C8 & C9)", () => {
   afterEach(() => {
     cleanup();
+    try {
+      window.localStorage?.clear();
+      window.history.replaceState(null, "", "/");
+    } catch {
+      // ignore storage unavailability in restricted test environments
+    }
+    delete document.documentElement.dataset.theme;
+    delete document.documentElement.dataset.pmTheme;
+    delete document.documentElement.dataset.pmPolarity;
+    document.documentElement.style.colorScheme = "";
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -329,7 +339,7 @@ describe("Wave 1 Frontend & Tiptap Codec Verification (C8 & C9)", () => {
             { status: 200 },
           );
         }
-        if (url.includes("/ai/plan")) {
+        if (url.includes("/api/documents/") && url.includes("/ai/plan")) {
           capturedPlanBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
           return new Response(JSON.stringify({ error: "Rate limit exceeded" }), {
             status: 429,
@@ -400,6 +410,10 @@ describe("Wave 1 Frontend & Tiptap Codec Verification (C8 & C9)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Retry Connection" }));
     await waitFor(() => {
       expect(screen.getByRole("heading", { level: 1, name: "AI Office Suite" })).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole("menuitem", { name: /Files & Docs/i }));
+    fireEvent.click(await waitFor(() => screen.getByRole("menuitem", { name: /All Documents/i })));
+    await waitFor(() => {
       expect(screen.getByRole("navigation", { name: "Document pagination" })).toBeTruthy();
     });
     const activeDocBtn = screen.getByRole("button", { name: /Monthly Report/ });
@@ -541,7 +555,7 @@ describe("Wave 1 Frontend & Tiptap Codec Verification (C8 & C9)", () => {
             { status: transcribeStatus },
           );
         }
-        if (url.includes("/ai/plan")) {
+        if (url.includes("/api/documents/") && url.includes("/ai/plan")) {
           if (planStatus === 401) return new Response(JSON.stringify({ error: "Expired" }), { status: 401 });
           if (planStatus === 409) return new Response(JSON.stringify({ error: "Stale rev" }), { status: 409 });
           return new Response(JSON.stringify({ proposal: mockProposal }), { status: 200 });
@@ -1025,6 +1039,1022 @@ describe("Wave 1 Frontend & Tiptap Codec Verification (C8 & C9)", () => {
     await waitFor(() => {
       expect(screen.getByRole("dialog", { name: "Version & Audit History" })).toBeTruthy();
       expect(screen.getByText(/Initial revision/)).toBeTruthy();
+    });
+  });
+
+  it("Theme Switcher & Paper Surface: defaults to Dark on first visit, persists Light/System preferences, and toggles Dark vs White Paper sheet even while read-only", async () => {
+    let prefersDark = false;
+    const listeners = new Set<(event: MediaQueryListEvent) => void>();
+    vi.stubGlobal(
+      "matchMedia",
+      vi.fn((query: string) => ({
+        matches: query.includes("prefers-color-scheme: dark") ? prefersDark : false,
+        media: query,
+        onchange: null,
+        addEventListener: (_type: string, cb: (event: MediaQueryListEvent) => void) => listeners.add(cb),
+        removeEventListener: (_type: string, cb: (event: MediaQueryListEvent) => void) => listeners.delete(cb),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    );
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/api/health")) {
+          return new Response(JSON.stringify({ status: "ok", authMode: "provisional-local" }), { status: 200 });
+        }
+        if (url.includes("/api/documents")) {
+          return new Response(JSON.stringify({ documents: [sampleBilingualDoc], total: 1 }), { status: 200 });
+        }
+        return new Response(JSON.stringify({}), { status: 200 });
+      }),
+    );
+
+    const { container } = render(<App />);
+    await waitFor(() => {
+      expect(screen.getByRole("group", { name: "Color theme" })).toBeTruthy();
+      expect(screen.getByLabelText("Document title")).toBeTruthy();
+    });
+
+    // 1. Default first-visit theme is Dark
+    const darkBtn = screen.getByRole("button", { name: "Dark" });
+    const lightBtn = screen.getByRole("button", { name: "Light" });
+    const systemBtn = screen.getByRole("button", { name: "System" });
+    expect(darkBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    expect(window.localStorage.getItem("aios.theme.preference")).toBe("dark");
+
+    // 2. Dark manuscript sheet is active by default and toggles to Print White without disabling in Viewer role
+    const sheet = container.querySelector(".page-sheet");
+    expect(sheet?.getAttribute("data-paper-surface")).toBe("theme");
+    expect(sheet?.classList.contains("paper-print")).toBe(false);
+
+    const paperToggle = screen.getByRole("button", { name: "Paper: Dark" }) as HTMLButtonElement;
+    fireEvent.click(paperToggle);
+    expect(sheet?.getAttribute("data-paper-surface")).toBe("print");
+    expect(sheet?.classList.contains("paper-print")).toBe(true);
+    expect(window.localStorage.getItem("aios.paper.surface")).toBe("print");
+
+    // Switch role to read-only Viewer and confirm Paper toggle stays interactive
+    fireEvent.click(screen.getByRole("button", { name: /Role: editor/ }));
+    await waitFor(() => {
+      expect(screen.getByRole("combobox", { name: "Workspace role selector" })).toBeTruthy();
+    });
+    fireEvent.change(screen.getByRole("combobox", { name: "Workspace role selector" }), {
+      target: { value: "viewer" },
+    });
+    const whitePaperBtn = screen.getByRole("button", { name: "Paper: White" }) as HTMLButtonElement;
+    expect(whitePaperBtn.disabled).toBe(false);
+    fireEvent.click(whitePaperBtn);
+    expect(sheet?.classList.contains("paper-print")).toBe(false);
+
+    // 3. Switching to Light updates root dataset & localStorage and hides Dark-only Paper toggle
+    fireEvent.click(lightBtn);
+    expect(lightBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(document.documentElement.dataset.theme).toBe("light");
+    expect(window.localStorage.getItem("aios.theme.preference")).toBe("light");
+    expect(screen.queryByRole("button", { name: /^Paper:/ })).toBeNull();
+
+    // 4. Switching to System tracks prefers-color-scheme live changes
+    fireEvent.click(systemBtn);
+    expect(systemBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(document.documentElement.dataset.theme).toBe("light");
+    prefersDark = true;
+    for (const cb of listeners) {
+      cb({ matches: true } as MediaQueryListEvent);
+    }
+    await waitFor(() => {
+      expect(document.documentElement.dataset.theme).toBe("dark");
+    });
+  });
+
+  it("Wave 2 M1/M2/M3/M4/M5/M6: covers template creation, DocumentEditor Find & Link guards, Embedded MCP drawer, live sub-panels, and live Spreadsheet/Presentation/BI tabs", async () => {
+    const fetchCalls: Array<{ url: string; method: string; body?: Record<string, unknown> }> = [];
+    let currentDoc: StudioDocument = { ...sampleBilingualDoc };
+    const currentWorkbook = {
+      workbookId: "wb-1",
+      tenantId: sampleBilingualDoc.tenantId,
+      workspaceId: sampleBilingualDoc.workspaceId,
+      title: "Corporate P&L Ledger",
+      revision: 1,
+      dateSystem: "1900",
+      sheets: [
+        {
+          sheetId: "sheet-1",
+          name: "Ledger",
+          rowCount: 12,
+          colCount: 6,
+          cells: {
+            A1: { value: "Revenue" },
+            B1: { value: 150000, currency: "USD" },
+            B2: { value: null, formula: "=SUM(B1:B1)", evaluatedValue: 150000, protected: true, currency: "USD" },
+          },
+        },
+      ],
+      createdBy: "user-1",
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+    };
+    const currentDeck = {
+      presentationId: "deck-1",
+      tenantId: sampleBilingualDoc.tenantId,
+      workspaceId: sampleBilingualDoc.workspaceId,
+      title: "Q4 Executive Briefing",
+      language: "bilingual",
+      revision: 1,
+      status: "draft",
+      theme: {
+        themeId: "theme_corporate_navy",
+        version: 1,
+        name: "Corporate Management Navy V1",
+        primaryColor: "#0F172A",
+        accentColor: "#2563EB",
+        backgroundColor: "#FFFFFF",
+        textColor: "#0F172A",
+        fontLatin: "Inter",
+        fontKhmer: "Noto Sans Khmer",
+        slideWidthIn: 13.333,
+        slideHeightIn: 7.5,
+      },
+      slides: [
+        {
+          slideId: "slide-1",
+          order: 0,
+          layoutId: "title_and_body",
+          hidden: false,
+          title: "Executive Revenue Summary",
+          elements: [
+            {
+              elementId: "el-1",
+              type: "text",
+              xIn: 0.6,
+              yIn: 1.5,
+              widthIn: 11,
+              heightIn: 3,
+              text: "Net Sales reached $150,000.00 under FIN-POL-V1.",
+            },
+          ],
+          speakerNotes: "Highlight Phnom Penh Q4 growth.",
+        },
+      ],
+      createdBy: "user-1",
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+    };
+    let currentPackages = [
+      {
+        packageId: "pkg-1",
+        packageVersion: 1,
+        title: "Q4 Board Reporting Pack",
+        lifecycleStatus: "staged",
+        manifestDigestSha256: "a".repeat(64),
+      },
+    ];
+    let certifiedMetrics = [
+      {
+        metricId: "FIN-NET-SALES",
+        displayNameEn: "Net Sales",
+        displayValue: "$150,000.00",
+        reportingPeriod: "2026-Q4",
+        datasetId: "finance_sales_lines",
+        datasetVersion: 1,
+        policyId: "FIN-POL-V1",
+        approvalStatus: "certified",
+      },
+    ];
+    let currentLinks: Array<Record<string, unknown>> = [];
+
+    const svgPayload = '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="220"><rect width="400" height="220" fill="#ffffff"/><text x="16" y="36">Net Sales $150,000.00</text></svg>';
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = (init?.method ?? "GET").toUpperCase();
+        let parsedBody: Record<string, unknown> | undefined;
+        if (typeof init?.body === "string") {
+          try {
+            parsedBody = JSON.parse(init.body) as Record<string, unknown>;
+          } catch {
+            parsedBody = undefined;
+          }
+        }
+        fetchCalls.push({ url, method, ...(parsedBody ? { body: parsedBody } : {}) });
+
+        if (url.includes("/api/health")) {
+          return new Response(JSON.stringify({ status: "ok", authMode: "provisional-local" }), { status: 200 });
+        }
+        if (url.includes("/api/documents/templates")) {
+          return new Response(JSON.stringify({ templates: [] }), { status: 200 });
+        }
+        if (url.includes(`/api/documents/${currentDoc.documentId}`) && method === "PUT") {
+          currentDoc = {
+            ...currentDoc,
+            revision: currentDoc.revision + 1,
+            blocks: (parsedBody?.blocks as StudioDocument["blocks"]) ?? currentDoc.blocks,
+          };
+          return new Response(JSON.stringify({ document: currentDoc }), { status: 200 });
+        }
+        if (url.endsWith("/api/documents") || url.includes("/api/documents?")) {
+          if (method === "POST") {
+            const created: StudioDocument = {
+              ...currentDoc,
+              documentId: "44444444-4444-4444-8444-444444444444",
+              title: String(parsedBody?.title ?? "Templated Doc"),
+              revision: 1,
+            };
+            currentDoc = created;
+            return new Response(JSON.stringify({ document: created }), { status: 201 });
+          }
+          return new Response(JSON.stringify({ documents: [currentDoc], total: 1 }), { status: 200 });
+        }
+
+        if (url.includes("/api/ai/agent/tools")) {
+          return new Response(
+            JSON.stringify({
+              enabled: true,
+              externalConnectorsEnabled: false,
+              tools: [
+                {
+                  name: "get_document_outline",
+                  description: "Inspect outline",
+                  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+                },
+                {
+                  name: "search_documents_content",
+                  description: "Search docs",
+                  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+                },
+                {
+                  name: "plan_document_edit",
+                  description: "Plan document edit",
+                  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes("/api/ai/agent/connectors/") && url.endsWith("/test")) {
+          return new Response(
+            JSON.stringify({ error: "External MCP connectors disabled fail-closed.", code: "EXTERNAL_MCP_DISABLED" }),
+            { status: 423 },
+          );
+        }
+        if (url.includes("/api/ai/agent/connectors")) {
+          if (method === "POST") {
+            return new Response(
+              JSON.stringify({
+                externalConnectorsEnabled: false,
+                connector: {
+                  connectorId: "mcp_ext_1",
+                  name: "Partner ERP",
+                  endpointUrl: "https://erp.example.com/mcp",
+                  transport: "streamable_http",
+                  enabled: false,
+                },
+              }),
+              { status: 201 },
+            );
+          }
+          return new Response(
+            JSON.stringify({
+              externalConnectorsEnabled: false,
+              connectors: [
+                {
+                  connectorId: "mcp_ext_1",
+                  name: "Partner ERP",
+                  endpointUrl: "https://erp.example.com/mcp",
+                  transport: "streamable_http",
+                  enabled: false,
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes("/api/ai/agent/inspect")) {
+          return new Response(
+            JSON.stringify({
+              mode: "read_only_inspect",
+              mutatedPersistentState: false,
+              result: { outline: [{ heading: "Executive Summary" }] },
+              trace: [{ tool: "get_document_outline", durationMs: 4, outcome: "ok" }],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes("/api/ai/agent/plan")) {
+          return new Response(
+            JSON.stringify({
+              mode: "two_tier_proposal",
+              requiresApproval: true,
+              proposalType: "document_operation_proposal",
+              proposal: {
+                proposalId: "prop-mcp-1",
+                documentId: currentDoc.documentId,
+                expectedRevision: currentDoc.revision,
+                operations: [],
+              },
+              trace: [{ tool: "plan_document_edit", durationMs: 8, outcome: "proposed" }],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes("/api/ai/agent/apply")) {
+          currentDoc = { ...currentDoc, revision: currentDoc.revision + 1 };
+          return new Response(JSON.stringify({ document: currentDoc }), { status: 200 });
+        }
+
+        if (url.includes("/api/admin/overview")) {
+          return new Response(
+            JSON.stringify({
+              subscription: { planId: "enterprise_km", status: "active" },
+              quotas: [{ dimension: "ai_calls", limit: 1000, used: 42, remaining: 958 }],
+              invitations: { all: [{ invitationId: "inv-1", email: "analyst@co.kh", invitedRole: "editor", status: "pending" }] },
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes("/api/admin/usage")) {
+          return new Response(JSON.stringify({ summary: { totalEstimatedCostUsd: "$1.25" } }), { status: 200 });
+        }
+        if (url.includes("/api/admin/invitations") && method === "POST") {
+          return new Response(
+            JSON.stringify({
+              invitation: { invitationId: "inv-2", email: "cfo@co.kh", invitedRole: "reviewer", status: "pending" },
+              inviteToken: "inv_tok_once_secret_123",
+            }),
+            { status: 201 },
+          );
+        }
+        if (url.includes("/api/analytics/metrics")) {
+          return new Response(JSON.stringify({ metrics: certifiedMetrics }), { status: 200 });
+        }
+        if (url.includes("/api/analytics/certify-dataset")) {
+          return new Response(JSON.stringify({ datasetVersion: 2, metrics: certifiedMetrics }), { status: 200 });
+        }
+        if (url.includes("/api/integration/links")) {
+          if (method === "POST") {
+            currentDoc = { ...currentDoc, revision: currentDoc.revision + 1 };
+            const linkView = {
+              bindingId: "lnk-1",
+              mode: parsedBody?.mode ?? "auto_sync",
+              sourceMetricId: parsedBody?.metricId ?? "FIN-NET-SALES",
+              sourceDatasetId: "finance_sales_lines",
+              targetDocumentId: currentDoc.documentId,
+              targetBlockId: "blk_metric_1",
+              targetDocumentRevision: currentDoc.revision,
+              boundValue: { displayValue: "$150,000.00" },
+            };
+            currentLinks = [linkView];
+            return new Response(
+              JSON.stringify({
+                binding: linkView,
+                linkedMetricReference: { metricId: linkView.sourceMetricId, cachedFormattedValue: "$150,000.00" },
+                documentRevision: currentDoc.revision,
+              }),
+              { status: 201 },
+            );
+          }
+          return new Response(JSON.stringify({ links: currentLinks, total: currentLinks.length }), { status: 200 });
+        }
+        if (url.includes("/api/workflow/packages/") && url.endsWith("/approve")) {
+          currentPackages = currentPackages.map((p) =>
+            url.includes(`/${encodeURIComponent(p.packageId)}/`) || url.includes(`/${p.packageId}/`)
+              ? { ...p, lifecycleStatus: "approved" }
+              : p,
+          );
+          const approvedPkg = currentPackages.find((p) => p.lifecycleStatus === "approved") ?? currentPackages[0];
+          return new Response(JSON.stringify({ package: approvedPkg }), { status: 200 });
+        }
+        if (url.includes("/api/workflow/packages/") && url.endsWith("/publish")) {
+          if (parsedBody?.externalTarget) {
+            return new Response(
+              JSON.stringify({ error: "External P1 targets blocked fail-closed.", code: "EXTERNAL_TARGET_LOCKED" }),
+              { status: 423 },
+            );
+          }
+          currentPackages = currentPackages.map((p) => ({ ...p, lifecycleStatus: "published" }));
+          return new Response(JSON.stringify({ package: currentPackages[0] }), { status: 200 });
+        }
+        if (url.includes("/api/workflow/packages")) {
+          if (method === "POST") {
+            const createdPkg = {
+              packageId: `pkg-${currentPackages.length + 1}`,
+              packageVersion: 1,
+              title: String(parsedBody?.title ?? "Staged Package"),
+              lifecycleStatus: "staged",
+              manifestDigestSha256: "b".repeat(64),
+            };
+            currentPackages = [createdPkg, ...currentPackages];
+            return new Response(JSON.stringify({ package: createdPkg }), { status: 201 });
+          }
+          return new Response(JSON.stringify({ packages: currentPackages }), { status: 200 });
+        }
+
+        if (url.endsWith("/api/spreadsheets")) {
+          return new Response(
+            JSON.stringify({
+              spreadsheets: [{ workbookId: "wb-1", title: currentWorkbook.title, revision: currentWorkbook.revision, sheetCount: 1 }],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith("/api/spreadsheets/wb-1")) {
+          return new Response(JSON.stringify({ spreadsheet: currentWorkbook }), { status: 200 });
+        }
+        if (url.endsWith("/api/presentations")) {
+          return new Response(
+            JSON.stringify({
+              presentations: [
+                {
+                  presentationId: "deck-1",
+                  title: currentDeck.title,
+                  language: "bilingual",
+                  revision: currentDeck.revision,
+                  status: "draft",
+                  slideCount: 1,
+                  themeId: "theme_corporate_navy",
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith("/api/presentations/deck-1")) {
+          return new Response(JSON.stringify({ presentation: currentDeck }), { status: 200 });
+        }
+        if (url.endsWith("/api/bi/reports")) {
+          return new Response(
+            JSON.stringify({
+              reports: [
+                {
+                  reportId: "rep-1",
+                  title: "Q4 Financial BI Dashboard",
+                  revision: 1,
+                  status: "certified",
+                  datasetManifestId: "ds-1",
+                  datasetVersion: 1,
+                  visualCount: 1,
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes("/api/bi/reports/rep-1/query")) {
+          return new Response(
+            JSON.stringify({
+              report: { reportId: "rep-1", title: "Q4 Financial BI Dashboard", revision: 1, lastComputedAt: "2026-12-01T00:00:00Z" },
+              policyScope: "dept:all",
+              effectiveDepartments: ["Sales"],
+              periodStart: "2026-10-01",
+              periodEndExclusive: "2027-01-01",
+              appliedFilters: {
+                departments: ["Sales", "Services", "Retail"],
+                region: "All Regions",
+                currency: "USD",
+                language: "en",
+              },
+              kpis: {
+                netSales: "$150,000.00",
+                revenueGrowth: "+20.00%",
+                operatingProfit: "$40,000.00",
+                operatingMargin: "26.67%",
+                totalCosts: "$110,000.00",
+              },
+              primarySvg: svgPayload,
+              visuals: {
+                vis_rev: {
+                  visualId: "vis-rev",
+                  kind: "bar",
+                  titleEn: "Revenue by Department",
+                  titleKm: "ចំណូលតាមផ្នែក",
+                  state: "rendered",
+                  svg: svgPayload,
+                  columns: ["Department", "Net Sales"],
+                  rows: [["Sales", "$150,000.00"]],
+                },
+              },
+              table: {
+                columns: ["Department", "Net Sales"],
+                rows: [["Sales", "$150,000.00"]],
+              },
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({}), { status: 200 });
+      }),
+    );
+
+    // 1. DocumentEditor Find & Replace + unsafe Link block verification
+    const editorHost = render(
+      <DocumentEditor
+        document={sampleBilingualDoc}
+        tiptapContent={toTiptapJson(sampleBilingualDoc) as unknown as Record<string, unknown>}
+        readOnly={false}
+        effectiveRole="editor"
+        syncVersion={0}
+        onSelectionChange={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Find & Replace" }));
+    fireEvent.change(screen.getByLabelText("Find text"), { target: { value: "Phnom Penh" } });
+    await waitFor(() => {
+      expect(screen.getByText("1 of 1")).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Link" }));
+    fireEvent.change(screen.getByLabelText("Link URL"), { target: { value: "javascript:alert(1)" } });
+    fireEvent.click(screen.getByRole("button", { name: "Apply Link" }));
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toMatch(/https:|mailto:/i);
+    });
+    editorHost.unmount();
+
+    // 2. Full App integration: Templates -> Embedded MCP -> Admin/Analytics/Packages SubPanels -> Live Studios
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByLabelText("Document title")).toBeTruthy();
+    });
+
+    // Template creation via NewDocumentModal
+    fireEvent.click(screen.getByRole("menuitem", { name: /Files & Docs/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /\+ New Blank/i }));
+    await waitFor(() => {
+      expect(screen.getByRole("group", { name: "Document templates" })).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Monthly Management Report/i }));
+    const titleInput = screen.getByPlaceholderText(/Q4 Finance Brief/i);
+    fireEvent.change(titleInput, { target: { value: "December Board Report" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create Document" }));
+    await waitFor(() => {
+      const postCall = fetchCalls.find((c) => c.method === "POST" && c.url === "/api/documents");
+      expect(postCall?.body?.templateId).toBe("monthly-management-report");
+    });
+
+    // Embedded MCP Drawer inside AiVoicePanel
+    fireEvent.click(screen.getByRole("button", { name: "Embedded MCP Tools & Trace" }));
+    await waitFor(() => {
+      const toolSelect = screen.getByLabelText("Embedded MCP Tool") as HTMLSelectElement;
+      const optionLabels = Array.from(toolSelect.options).map((o) => o.textContent ?? "");
+      expect(optionLabels).toContain("get_document_outline (read-only)");
+      expect(optionLabels).toContain("search_documents_content (read-only)");
+      expect(optionLabels.some((label) => label.includes("plan_document_edit"))).toBe(false);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Inspect via MCP" }));
+    await waitFor(() => {
+      expect(screen.getByLabelText("Embedded MCP Execution Trace")).toBeTruthy();
+      const inspectCall = fetchCalls.find((c) => c.url === "/api/ai/agent/inspect" && c.method === "POST");
+      expect(inspectCall?.body).toEqual({
+        tool: "get_document_outline",
+        args: { documentId: "44444444-4444-4444-8444-444444444444" },
+      });
+    });
+    fireEvent.change(screen.getByLabelText("MCP Proposal Command"), { target: { value: "Summarize revenue" } });
+    fireEvent.click(screen.getByRole("button", { name: "Plan via Embedded MCP" }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Approve & Apply MCP Plan" })).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Approve & Apply MCP Plan" }));
+    await waitFor(() => {
+      expect(fetchCalls.some((c) => c.url === "/api/ai/agent/apply" && c.method === "POST")).toBe(true);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Test Connection" }));
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toContain("423");
+    });
+
+    // Live WorkspaceSubPanel: Admin Quotas + One-Time Invite Token
+    fireEvent.click(screen.getByRole("menuitem", { name: /Admin & Governance/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Quotas & Jobs/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/enterprise_km/i)).toBeTruthy();
+    });
+    fireEvent.change(screen.getByLabelText("Invite Colleague Email"), { target: { value: "cfo@co.kh" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send Invitation" }));
+    await waitFor(() => {
+      expect(screen.getByText(/inv_tok_once_secret_123/)).toBeTruthy();
+    });
+
+    // Live WorkspaceSubPanel: Certified Metrics + Insert into Document
+    fireEvent.click(screen.getByRole("menuitem", { name: /Data & Analytics/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Certified Metrics/i }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Insert into Document" })).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Insert into Document" }));
+    await waitFor(() => {
+      const putDoc = fetchCalls.find((c) => c.method === "PUT" && c.url.includes("/api/documents/"));
+      expect(putDoc).toBeTruthy();
+    });
+
+    // Live WorkspaceSubPanel: Workflow Links (POST /api/integration/links without document reloads activeDoc)
+    fireEvent.click(screen.getByRole("menuitem", { name: /Workflows/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Linked Objects/i }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Link Metric to Active Doc" })).toBeTruthy();
+    });
+    const docGetsBeforeLink = fetchCalls.filter((c) => c.method === "GET" && c.url.startsWith("/api/documents?")).length;
+    fireEvent.click(screen.getByRole("button", { name: "Link Metric to Active Doc" }));
+    await waitFor(() => {
+      const linkPost = fetchCalls.find((c) => c.method === "POST" && c.url === "/api/integration/links");
+      expect(linkPost?.body?.metricId).toBe("FIN-NET-SALES");
+      const docGetsAfterLink = fetchCalls.filter((c) => c.method === "GET" && c.url.startsWith("/api/documents?")).length;
+      expect(docGetsAfterLink).toBeGreaterThan(docGetsBeforeLink);
+    });
+
+    // Live WorkspaceSubPanel: Workflow Reporting Packages + lifecycleStatus + 423 External Gate
+    fireEvent.click(screen.getByRole("menuitem", { name: /Reporting Packages/i }));
+    await waitFor(() => {
+      expect(screen.getByText("Q4 Board Reporting Pack")).toBeTruthy();
+      expect(screen.getByText("staged")).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Create Reporting Package" }));
+    await waitFor(() => {
+      const pkgPost = fetchCalls.find((c) => c.method === "POST" && c.url === "/api/workflow/packages");
+      expect(pkgPost?.body?.artifactIds).toBeUndefined();
+    });
+    const approveButtons = screen.getAllByRole("button", { name: "Approve" }) as HTMLButtonElement[];
+    fireEvent.click(approveButtons[0]!);
+    await waitFor(() => {
+      expect(screen.getByText("approved")).toBeTruthy();
+      expect((screen.getAllByRole("button", { name: "Approve" })[0] as HTMLButtonElement).disabled).toBe(true);
+    });
+    const testExternalBtns = screen.getAllByRole("button", { name: "Test External Target (423)" });
+    fireEvent.click(testExternalBtns[0]!);
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toContain("423");
+    });
+
+    // Switch live top tabs: Spreadsheets -> Presentations -> Intelligence BI
+    fireEvent.click(screen.getByRole("button", { name: "Spreadsheets" }));
+    await waitFor(
+      () => {
+        expect((screen.getByLabelText("Cell A1") as HTMLInputElement).value).toBe("Revenue");
+        expect((screen.getByLabelText("Cell B1") as HTMLInputElement).value).toBe("$150,000.00");
+        expect((screen.getByLabelText("Cell B2") as HTMLInputElement).readOnly).toBe(true);
+      },
+      { timeout: 10_000 },
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Presentations" }));
+    await waitFor(
+      () => {
+        expect((screen.getByLabelText("Slide Title") as HTMLInputElement).value).toBe("Executive Revenue Summary");
+      },
+      { timeout: 10_000 },
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Intelligence BI" }));
+    await waitFor(
+      () => {
+        const img = screen.getByRole("img", { name: /Revenue by Department/i }) as HTMLImageElement;
+        expect(img.src.startsWith("data:image/svg+xml;base64,")).toBe(true);
+        expect(screen.getByRole("table")).toBeTruthy();
+      },
+      { timeout: 10_000 },
+    );
+  });
+
+  it("Wave B Integration: Power BI Dashboard & Diagrams, Appearance 24-theme & Thinking Motion slot, Ctrl+K Command Palette, Feedback Drawer, Owner-only AI Visual Editor & AiVoicePanel Thinking Motion V2", async () => {
+    const fetchCalls: Array<{ url: string; method: string; body?: Record<string, unknown> }> = [];
+    const planGate: { resolve: (() => void) | null } = { resolve: null };
+    const sampleDashDoc = {
+      dashboardId: "dash-exec-1",
+      tenantId: sampleBilingualDoc.tenantId,
+      workspaceId: sampleBilingualDoc.workspaceId,
+      title: "Executive Commercial Dashboard",
+      titleKm: "ផ្ទាំងគ្រប់គ្រងប្រតិបត្តិ",
+      revision: 1,
+      themeMode: "dark" as const,
+      activeFilters: {
+        departments: ["Sales", "Services", "Retail"],
+        region: "All Regions",
+        currency: "USD" as const,
+        language: "en" as const,
+      },
+      tiles: [
+        {
+          tileId: "tile_wf_1",
+          visualType: "diagram" as const,
+          title: "Governance Approval Flow",
+          titleKm: "លំហូរអនុម័ត",
+          colSpan: 6 as const,
+          rowHeight: "md" as const,
+          diagramSpec: {
+            diagramId: "diag-1",
+            kind: "flowchart" as const,
+            titleEn: "Governance Approval Flow",
+            titleKm: "លំហូរអនុម័ត",
+            direction: "LR" as const,
+            nodes: [
+              { id: "n1", label: "Draft", kind: "source" as const, status: "healthy" as const },
+              { id: "n2", label: "Approve", kind: "output" as const, status: "healthy" as const },
+            ],
+            edges: [{ id: "e1", fromId: "n1", toId: "n2", label: "Sign" }],
+          },
+        },
+      ],
+      createdBy: "usr_editor",
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+    };
+
+    const sampleSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60"><rect width="120" height="60"/></svg>';
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = (init?.method ?? "GET").toUpperCase();
+        const body =
+          typeof init?.body === "string"
+            ? (JSON.parse(init.body) as Record<string, unknown>)
+            : undefined;
+        fetchCalls.push({ url, method, body });
+
+        if (url.includes("/api/health")) {
+          return new Response(JSON.stringify({ status: "ok", authMode: "provisional-local" }), { status: 200 });
+        }
+        if (url.includes("/api/documents?") || url === "/api/documents") {
+          return new Response(JSON.stringify({ documents: [sampleBilingualDoc], total: 1 }), { status: 200 });
+        }
+        if (url.includes("/api/documents/") && url.includes("/ai/plan")) {
+          await new Promise<void>((resolve) => {
+            planGate.resolve = resolve;
+          });
+          return new Response(
+            JSON.stringify({
+              proposal: {
+                proposalId: "prop-1",
+                expectedRevision: sampleBilingualDoc.revision,
+                action: "replace_text",
+                explanation: "Replace selected operational phrase",
+                riskLevel: "low",
+                source: "typed_ai",
+                previewDiff: {
+                  blockId: "blk_para_en",
+                  beforeText: "Operational summary",
+                  afterText: "Executive summary",
+                },
+              },
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes("/api/presentations")) {
+          return new Response(JSON.stringify({ presentations: [], total: 0 }), { status: 200 });
+        }
+        if (url.includes("/api/bi/reports") && method === "GET") {
+          return new Response(JSON.stringify({ reports: [], total: 0 }), { status: 200 });
+        }
+        if (url === "/api/bi/dashboards" && method === "GET") {
+          return new Response(
+            JSON.stringify({
+              dashboards: [sampleDashDoc],
+              templates: [
+                {
+                  templateId: "executive-overview",
+                  title: "Executive Overview",
+                  titleKm: "ទិដ្ឋភាពទូទៅ",
+                  description: "Executive KPI and diagram template",
+                  category: "Executive",
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url === "/api/bi/dashboards/dash-exec-1" && method === "GET") {
+          return new Response(JSON.stringify({ dashboard: sampleDashDoc }), { status: 200 });
+        }
+        if (url === "/api/bi/dashboards/dash-exec-1/render" && method === "POST") {
+          return new Response(
+            JSON.stringify({
+              dashboard: sampleDashDoc,
+              theme: "dark",
+              appliedFilters: sampleDashDoc.activeFilters,
+              baseKpis: {
+                netSales: "$180,000",
+                operatingProfit: "$42,000",
+                operatingMargin: "23.3%",
+                revenueGrowth: "+14.2%",
+                totalCosts: "$138,000",
+              },
+              insights: [
+                {
+                  insightId: "ins_1",
+                  severity: "positive",
+                  title: "Margin Expansion",
+                  summary: "Operating margin rose +2.1% QoQ.",
+                  metricRef: "OP_MARGIN",
+                },
+              ],
+              evaluatedTiles: [
+                {
+                  tileId: "tile_wf_1",
+                  title: "Governance Approval Flow",
+                  titleKm: "លំហូរអនុម័ត",
+                  visualType: "diagram",
+                  colSpan: 6,
+                  svg: sampleSvg,
+                  categories: [],
+                  diagramKind: "flowchart",
+                  nodeCount: 2,
+                  edgeCount: 1,
+                },
+              ],
+              compositeSvg: sampleSvg,
+            }),
+            { status: 200 },
+          );
+        }
+        if (url === "/api/bi/dashboards/dash-exec-1/ai/plan" && method === "POST") {
+          return new Response(
+            JSON.stringify({
+              proposal: {
+                proposalId: "pbi-prop-1",
+                actionSummary: "Add waterfall profitability visual",
+                narrativeSummary: "Adds Revenue-to-EBITDA bridge tile.",
+                requiresApproval: true,
+              },
+            }),
+            { status: 200 },
+          );
+        }
+        if (url === "/api/bi/dashboards/dash-exec-1/ai/apply" && method === "POST") {
+          return new Response(JSON.stringify({ dashboard: { ...sampleDashDoc, revision: 2 } }), { status: 200 });
+        }
+        if (url.startsWith("/api/v1/feedback") && method === "GET") {
+          return new Response(
+            JSON.stringify({
+              items: [],
+              counts: { total: 0, pending: 0, reviewed: 0, resolved: 0, dismissed: 0 },
+              total: 0,
+              canTriage: false,
+            }),
+            { status: 200 },
+          );
+        }
+        if (url === "/api/v1/feedback" && method === "POST") {
+          return new Response(
+            JSON.stringify({
+              item: {
+                feedback_id: "fb-1",
+                category: "ui_polish",
+                title: "Theme feedback",
+                description: "Liquid glass topbar contrast looks sharp.",
+                view_id: "appearance",
+                priority: "normal",
+                status: "pending",
+                triage_note: null,
+                created_at: "2026-12-01T00:00:00.000Z",
+              },
+            }),
+            { status: 201 },
+          );
+        }
+        if (url.startsWith("/api/v1/ai-visual-editor/components")) {
+          return new Response(
+            JSON.stringify({ components: [], overrides: {}, canEdit: false }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({}), { status: 200 });
+      }),
+    );
+
+    const { container } = render(<App />);
+    await waitFor(() => {
+      expect(screen.getByLabelText("Document title")).toBeTruthy();
+    });
+
+    // 1. Default Dark Glass (generative-ui) + Adaptive Authoring Clarity on Document canvas
+    expect(document.documentElement.dataset.pmTheme).toBe("generative-ui");
+    expect(screen.getByTestId("document-canvas").getAttribute("data-authoring-clarity")).toBe("true");
+    expect(screen.getByTestId("document-canvas").getAttribute("data-cursor-ignore")).toBe("true");
+
+    // 2. Editor role does NOT expose Owner-only AI Visual Editor trigger
+    expect(screen.queryByTestId("ai-visual-editor-trigger")).toBeNull();
+
+    // 3. Thinking Motion V2 in AiVoicePanel shows active indicator + ThinkingBlock during AI Plan
+    expect(screen.getByTestId("ai-dock-thinking-indicator")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Expand AI Controls" }));
+    fireEvent.change(screen.getByLabelText(/Editable Transcript \/ Typed Instruction/i), {
+      target: { value: "make bold" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Plan Operation" }));
+    await waitFor(() => {
+      expect(screen.getByText(/Planning deterministic document edit preview/i)).toBeTruthy();
+    });
+    planGate.resolve?.();
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Approve & Apply" })).toBeTruthy();
+    });
+
+    // 4. Ctrl+K opens Command Palette -> switch straight to Power BI Dashboard & Diagrams
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    await waitFor(() => {
+      expect(screen.getByRole("dialog", { name: /Command palette/i })).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole("option", { name: /New Power BI Dashboard/i }));
+
+    await waitFor(
+      () => {
+        expect(screen.getByRole("tab", { name: "Power BI Dashboard & Diagrams" }).getAttribute("aria-selected")).toBe("true");
+        const promptInput = screen.getByLabelText("AI dashboard prompt") as HTMLInputElement;
+        expect(promptInput.disabled).toBe(false);
+      },
+      { timeout: 10_000 },
+    );
+
+    // Exercise Power BI AI Copilot Plan & Apply + Manual Add Visual Diagram Builder
+    fireEvent.change(screen.getByLabelText("AI dashboard prompt"), {
+      target: { value: "Add a P&L waterfall bridge" },
+    });
+    await waitFor(() => {
+      const btn = screen.getByRole("button", { name: "Generate Visual / Diagram" }) as HTMLButtonElement;
+      expect(btn.disabled).toBe(false);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Generate Visual / Diagram" }));
+    await waitFor(() => {
+      expect(screen.getByRole("region", { name: "AI Dashboard Proposal Preview" })).toBeTruthy();
+    });
+    const pbiProposalRegion = screen.getByRole("region", { name: "AI Dashboard Proposal Preview" });
+    fireEvent.click(within(pbiProposalRegion).getByRole("button", { name: "Approve & Apply" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("region", { name: "AI Dashboard Proposal Preview" })).toBeNull();
+    });
+
+    fireEvent.change(screen.getByLabelText("Select visual type to add"), {
+      target: { value: "diagram" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "+ Add Visual" }));
+    await waitFor(
+      () => {
+        expect(screen.getByLabelText("Diagram kind")).toBeTruthy();
+      },
+      { timeout: 10_000 },
+    );
+    fireEvent.change(screen.getByLabelText("New node label"), {
+      target: { value: "CFO Sign-Off" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "+ Add Node" }));
+    expect(screen.getAllByText("CFO Sign-Off").length).toBeGreaterThanOrEqual(1);
+
+    // 5. Switch to Appearance Studio tab (all 24 themes + ThinkingMotionStudio slot + Light/Dark sync)
+    fireEvent.click(screen.getByTestId("studio-tab-appearance"));
+    await waitFor(
+      () => {
+        expect(screen.getByRole("heading", { name: /Appearance & Design Studio/i })).toBeTruthy();
+        expect(screen.getByRole("heading", { name: /AI Thinking Motion Studio/i })).toBeTruthy();
+      },
+      { timeout: 10_000 },
+    );
+    const porcelainCard = container.querySelector('[data-theme-preset="porcelain"]') as HTMLElement;
+    fireEvent.click(porcelainCard);
+    expect(document.documentElement.dataset.pmTheme).toBe("porcelain");
+    expect(document.documentElement.getAttribute("data-theme")).toBe("light");
+
+    const topbar = container.querySelector('[data-ai-component-id="topbar"]') as HTMLElement;
+    fireEvent.click(within(topbar).getByRole("button", { name: "Dark" }));
+    expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
+
+    // 6. Open Feedback Drawer and submit feedback item
+    fireEvent.click(screen.getByTestId("feedback-drawer-trigger"));
+    await waitFor(
+      () => {
+        expect(screen.getByRole("dialog", { name: /Feedback/i })).toBeTruthy();
+      },
+      { timeout: 10_000 },
+    );
+    fireEvent.change(screen.getByLabelText(/Description|Feedback Details/i), {
+      target: { value: "Liquid glass topbar contrast looks sharp." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Submit Feedback/i }));
+    await waitFor(
+      () => {
+        expect(fetchCalls.some((c) => c.url === "/api/v1/feedback" && c.method === "POST")).toBe(true);
+      },
+      { timeout: 10_000 },
+    );
+    fireEvent.keyDown(window, { key: "Escape" });
+
+    // 7. Promote Role -> owner and confirm AI Visual Editor trigger becomes visible
+    fireEvent.click(screen.getByRole("button", { name: /Role: editor/ }));
+    await waitFor(() => {
+      expect(screen.getByRole("combobox", { name: "Workspace role selector" })).toBeTruthy();
+    });
+    fireEvent.change(screen.getByRole("combobox", { name: "Workspace role selector" }), {
+      target: { value: "owner" },
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("ai-visual-editor-trigger")).toBeTruthy();
     });
   });
 });

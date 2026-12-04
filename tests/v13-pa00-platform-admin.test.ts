@@ -570,6 +570,27 @@ describe("V1.4 Aligned PA-00 — Shared Platform Administration Feasibility (PLT
     expect(tenantASubs).toHaveLength(1);
     expect(tenantASubs[0]?.tenant_id).toBe(TENANT_A);
 
+    // PGlite negative cross-tenant RLS check using exact pa_tenant_subscriptions columns
+    const pgliteCrossUpdate = await withTenantTransaction(db, TENANT_A, async (tx) => {
+      const res = await tx.query(
+        "UPDATE pa_tenant_subscriptions SET status = 'suspended' WHERE tenant_id = $1::uuid",
+        [TENANT_B],
+      );
+      return res.rowCount;
+    });
+    expect(pgliteCrossUpdate).toBe(0);
+
+    await expect(
+      withTenantTransaction(db, TENANT_A, async (tx) => {
+        await tx.query(
+          `INSERT INTO pa_tenant_subscriptions (
+             tenant_id, plan_id, plan_version, status, seat_limit, entitlements_json
+           ) VALUES ($1::uuid, 'sme_standard', 1, 'active', 5, '{}'::jsonb)`,
+          [TENANT_B],
+        );
+      }),
+    ).rejects.toThrow(/row-level security|violates|unique/i);
+
     // Live PostgreSQL 16 Docker verification using real non-superuser NOBYPASSRLS login role
     const livePgUrl = process.env.TEST_POSTGRES_URL?.trim();
     if (process.env.REQUIRE_LIVE_PG === "true" && !livePgUrl) {
@@ -580,17 +601,18 @@ describe("V1.4 Aligned PA-00 — Shared Platform Administration Feasibility (PLT
       try {
         await initializePostgreSqlSchema(adminPg, { force: true });
         await initializePaGovernanceSchema(adminPg, { force: true });
+        const adminGov = new PlatformGovernanceService(adminPg);
+        await adminGov.seedDefaultPlans();
         await adminPg.query(
           `INSERT INTO organizations (tenant_id, name, status) VALUES ($1::uuid, 'Live PG Org A', 'active'), ($2::uuid, 'Live PG Org B', 'active') ON CONFLICT (tenant_id) DO NOTHING`,
           [TENANT_A, TENANT_B],
         );
         await adminPg.query(
           `INSERT INTO pa_tenant_subscriptions (
-             subscription_id, tenant_id, plan_id, plan_version, status,
-             billing_period_start, billing_period_end, seats_limit, storage_limit_bytes, monthly_token_limit, monthly_voice_seconds_limit
+             tenant_id, plan_id, plan_version, status, seat_limit, entitlements_json
            ) VALUES
-             ('11111111-1111-4111-8111-1111111111a1'::uuid, $1::uuid, 'starter', 1, 'active', '2026-11-01T00:00:00Z', '2026-12-01T00:00:00Z', 10, 1000000, 10000, 600),
-             ('22222222-2222-4222-8222-2222222222b2'::uuid, $2::uuid, 'starter', 1, 'active', '2026-11-01T00:00:00Z', '2026-12-01T00:00:00Z', 10, 1000000, 10000, 600)
+             ($1::uuid, 'sme_standard', 1, 'active', 10, '{}'::jsonb),
+             ($2::uuid, 'sme_standard', 1, 'active', 10, '{}'::jsonb)
            ON CONFLICT (tenant_id) DO NOTHING`,
           [TENANT_A, TENANT_B],
         );
@@ -621,22 +643,26 @@ describe("V1.4 Aligned PA-00 — Shared Platform Administration Feasibility (PLT
           expect(scopedRows).toHaveLength(1);
           expect(scopedRows[0]?.tenant_id).toBe(TENANT_A);
 
-          // Cross-tenant write rejected by RLS
+          // Cross-tenant UPDATE affects 0 rows; cross-tenant INSERT rejected by FORCE RLS
+          const crossUpdRows = await withTenantTransaction(appPg, TENANT_A, async (tx) => {
+            const res = await tx.query(
+              "UPDATE pa_tenant_subscriptions SET status = 'suspended' WHERE tenant_id = $1::uuid",
+              [TENANT_B],
+            );
+            return res.rowCount;
+          });
+          expect(crossUpdRows).toBe(0);
+
           await expect(
             withTenantTransaction(appPg, TENANT_A, async (tx) => {
               await tx.query(
-                "UPDATE pa_tenant_subscriptions SET status = 'suspended' WHERE tenant_id = $1::uuid",
-                [TENANT_B],
-              );
-              await tx.query(
                 `INSERT INTO pa_tenant_subscriptions (
-                   subscription_id, tenant_id, plan_id, plan_version, status,
-                   billing_period_start, billing_period_end, seats_limit, storage_limit_bytes, monthly_token_limit, monthly_voice_seconds_limit
-                 ) VALUES ('33333333-3333-4333-8333-3333333333c3'::uuid, $1::uuid, 'starter', 1, 'active', '2026-11-01T00:00:00Z', '2026-12-01T00:00:00Z', 5, 1000, 100, 10)`,
+                   tenant_id, plan_id, plan_version, status, seat_limit, entitlements_json
+                 ) VALUES ($1::uuid, 'sme_standard', 1, 'active', 5, '{}'::jsonb)`,
                 [TENANT_B],
               );
             }),
-          ).rejects.toThrow(/row-level security|violates|unique/i);
+          ).rejects.toThrow(/row-level security|violates/i);
         } finally {
           await appPg.close();
         }

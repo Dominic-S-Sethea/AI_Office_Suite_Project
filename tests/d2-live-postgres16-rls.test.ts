@@ -84,6 +84,12 @@ describeLivePg("Phase 1 — Real PostgreSQL 16 Verification (RLS, Pooled Isolati
     // Clean slate in target database before schema initialization
     await db.exec(`
       DROP TABLE IF EXISTS
+        ux_telemetry_events,
+        ui_visual_revisions,
+        ui_visual_proposals,
+        ui_visual_overrides,
+        user_feedback,
+        user_ui_preferences,
         pa_invoice_records,
         pa_usage_ledger,
         pa_tenant_subscriptions,
@@ -107,6 +113,10 @@ describeLivePg("Phase 1 — Real PostgreSQL 16 Verification (RLS, Pooled Isolati
         idempotency_keys,
         document_versions,
         documents,
+        mcp_external_servers,
+        mcp_oauth_tokens,
+        mcp_oauth_auth_codes,
+        mcp_oauth_clients,
         api_rate_limits,
         revoked_session_tokens,
         memberships,

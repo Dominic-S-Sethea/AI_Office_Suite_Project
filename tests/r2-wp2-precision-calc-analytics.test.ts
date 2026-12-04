@@ -24,6 +24,8 @@ import {
 import {
   AnalyticsError,
   BusinessAnalysisEngine,
+  escapeSafeExplorerCsvCell,
+  extractColumnsFromRows,
 } from "@ai-office-suite/analytics-engine";
 
 const TENANT = "tenant-r2-wp2";
@@ -424,5 +426,46 @@ describe("R2-WP2 — Data Processing, DuckDB/Polars Parity, Spreadsheet & Analyt
         outputLanguage: "en",
       }),
     ).rejects.toSatisfy((err: unknown) => err instanceof AnalyticsError && err.statusCode === 400 && err.code === "UNSUPPORTED_METRIC");
+  });
+
+  it("verifies exact decimal formula arithmetic and Explorer prototype-key & control-prefix CSV neutralization", () => {
+    const decimalWb: SpreadsheetWorkbook = {
+      workbookId: "wb_exact_decimal",
+      title: "Exact Decimal Arithmetic",
+      revision: 1,
+      dateSystem: "1900",
+      unsupportedFeatures: [],
+      sheets: [
+        {
+          sheetId: "s1",
+          name: "Decimals",
+          cells: {
+            A1: { value: 0.1 },
+            A2: { value: 0.2 },
+            B1: { value: null, formula: "=0.1+0.2" },
+            B2: { value: null, formula: "=SUM(A1:A2)" },
+            B3: { value: null, formula: "=0.3-0.1" },
+            B4: { value: null, formula: "=0.1*0.2" },
+          },
+        },
+      ],
+    };
+    const recalced = recalculateWorkbook(decimalWb).workbook;
+    expect(recalced.sheets[0]!.cells.B1?.evaluatedValue).toBe(0.3);
+    expect(recalced.sheets[0]!.cells.B2?.evaluatedValue).toBe(0.3);
+    expect(recalced.sheets[0]!.cells.B3?.evaluatedValue).toBe(0.2);
+    expect(recalced.sheets[0]!.cells.B4?.evaluatedValue).toBe(0.02);
+
+    const pollutedRow = JSON.parse(
+      '{"constructor":"bad","prototype":"bad","__proto__":{"polluted":true},"Region":"Phnom Penh","Revenue":125.5}',
+    ) as Record<string, unknown>;
+    const cols = extractColumnsFromRows([pollutedRow]);
+    expect(cols).toEqual(["Region", "Revenue"]);
+    expect(cols).not.toContain("constructor");
+    expect(cols).not.toContain("prototype");
+    expect(cols).not.toContain("__proto__");
+
+    expect(escapeSafeExplorerCsvCell("\t=CMD()")).toBe("'\t=CMD()");
+    expect(escapeSafeExplorerCsvCell("\u0000=CMD()")).toBe("'\u0000=CMD()");
   });
 });

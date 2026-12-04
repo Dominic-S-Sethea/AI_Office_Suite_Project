@@ -22,7 +22,7 @@ describe("WP-5 Supply Chain, DevOps, CI & Documentation Remediation", () => {
       packages: Record<string, { version?: string; dependencies?: Record<string, string>; devDependencies?: Record<string, string> }>;
     };
 
-    // Dynamically verify ALL 21 workspace package.json manifests match package-lock.json 1:1
+    // Dynamically verify ALL 22 workspace package.json manifests match package-lock.json 1:1
     const workspacePaths: string[] = [];
     for (const group of ["packages", "platform", "engines", "modules", "apps"]) {
       const groupDir = path.resolve(group);
@@ -37,7 +37,7 @@ describe("WP-5 Supply Chain, DevOps, CI & Documentation Remediation", () => {
         }
       }
     }
-    expect(workspacePaths).toHaveLength(21);
+    expect(workspacePaths).toHaveLength(22);
 
     for (const ws of workspacePaths) {
       const pkg = JSON.parse(readFileSync(path.resolve(ws, "package.json"), "utf8")) as {
@@ -115,7 +115,9 @@ describe("WP-5 Supply Chain, DevOps, CI & Documentation Remediation", () => {
     expect(auditReport).toContain("paginationQuerySchema");
     expect(auditReport).toContain("expectedRevision");
 
-    expect(licensePolicy).toContain("21` monorepo workspaces");
+    expect(licensePolicy).toContain("22` monorepo workspaces");
+    expect(licensePolicy).toContain("580` installed third-party package versions");
+    expect(licensePolicy).toContain("667` total components");
     expect(licensePolicy).toContain("npm run lint:licenses");
     expect(licensePolicy).toContain("npm run sbom");
   });

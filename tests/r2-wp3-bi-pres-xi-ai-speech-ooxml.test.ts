@@ -36,6 +36,7 @@ import {
   buildPresentationHtml,
   CORPORATE_THEME_SLATE_V2,
   CORPORATE_THEME_V1,
+  exportPresentationToPptxBuffer,
   importFromPptxBuffer,
   PresentationEngineError,
   PresentationWorkspaceStore,
@@ -285,6 +286,24 @@ describe("R2-WP3 — BI, Presentation, Integration, AI, Speech & OOXML Hardening
     const evalRedacted = await bi.evaluateReport(VIEWER_A1, POLICY_NO_GROSS_SALES_A, repA1.reportId, { interactionSeq: 1 });
     expect(evalRedacted.visualResults.vis_kpi_net_sales?.state).toBe("suppressed");
     expect(evalRedacted.departmentSummaryRows[0]?.[1]).toBe("REDACTED");
+
+    // Excluding cogs/opex suppresses vis_kpi_op_profit and publishSnapshot rejects with 422
+    const policyNoCosts: DataScopePolicy = {
+      ...POLICY_OWNER_ALL_A,
+      policyId: "pol_no_costs_a",
+      allowedColumns: ["reportingMonth", "department", "customerId", "status", "grossSales", "returnsDiscounts"],
+    };
+    const evalNoCosts = await bi.evaluateReport(OWNER_A1, policyNoCosts, repA1.reportId, { interactionSeq: 3 });
+    expect(evalNoCosts.visualResults.vis_kpi_op_profit?.state).toBe("suppressed");
+    expect(evalNoCosts.visualResults.vis_kpi_op_profit?.metricResults).toEqual({});
+    try {
+      bi.publishSnapshot(OWNER_A1, policyNoCosts, evalNoCosts, "snap_no_costs_1");
+      expect.unreachable("publishSnapshot should reject 422 when vis_kpi_op_profit is suppressed");
+    } catch (err) {
+      expect(err).toBeInstanceOf(IntelligenceEngineError);
+      expect((err as IntelligenceEngineError).statusCode).toBe(422);
+      expect((err as IntelligenceEngineError).code).toBe("INVALID_MANDATORY_METRIC");
+    }
 
     // drillToPermittedDetail filters out non-posted (draft/void) rows
     bi.registerManifestVersion(TENANT_A, WS_A1, "ds_draft_test", 1, [
@@ -581,6 +600,44 @@ describe("R2-WP3 — BI, Presentation, Integration, AI, Speech & OOXML Hardening
 
     store.saveInitialDeck(OWNER_A1, deck);
 
+    // Unsafe SVG data URI with <script> is rejected in both saveInitialDeck and exportPresentationToPptxBuffer
+    const unsafeSvgUri = `data:image/svg+xml;base64,${Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
+      "utf8",
+    ).toString("base64")}`;
+    const unsafeImageDeck: StudioPresentation = {
+      ...deck,
+      presentationId: "pres_unsafe_svg_test",
+      slides: [
+        {
+          ...deck.slides[0]!,
+          elements: [
+            ...deck.slides[0]!.elements,
+            {
+              elementId: "img_unsafe_svg",
+              type: "image",
+              dataUriBase64: unsafeSvgUri,
+              mimeType: "image/png",
+              bounds: { xIn: 1, yIn: 5, wIn: 2, hIn: 1.5 },
+              zIndex: 3,
+              locked: false,
+              altText: "Unsafe SVG Payload",
+            },
+          ],
+        },
+      ],
+    };
+    try {
+      store.saveInitialDeck(OWNER_A1, unsafeImageDeck);
+      expect.unreachable("saveInitialDeck should reject SVG image data URI");
+    } catch (err) {
+      expect(err).toBeInstanceOf(PresentationEngineError);
+      expect((err as PresentationEngineError).code).toBe("UNSAFE_IMAGE_DATA_URI");
+    }
+    await expect(exportPresentationToPptxBuffer(unsafeImageDeck)).rejects.toMatchObject({
+      code: "UNSAFE_IMAGE_DATA_URI",
+    });
+
     // Locked element cannot be changed
     const lockProp = store.planPresentationOperation({
       actor: OWNER_A1,
@@ -653,6 +710,19 @@ describe("R2-WP3 — BI, Presentation, Integration, AI, Speech & OOXML Hardening
     const protoZip = zipSync({ "__proto__/pwn.xml": new TextEncoder().encode("<x/>") });
     const protoInspect = inspectAndExtractOoxmlZip(protoZip, "proto.docx", "docx");
     expect(protoInspect.ok).toBe(false);
+
+    // OOXML <!DOCTYPE and <!ENTITY declarations rejected with UNSAFE_OOXML_XML
+    const doctypeZip = zipSync({
+      "word/document.xml": new TextEncoder().encode('<?xml version="1.0"?><!DOCTYPE foo [<!ELEMENT foo ANY>]><w:document/>'),
+    });
+    const doctypeInspect = inspectAndExtractOoxmlZip(doctypeZip, "doctype.docx", "docx");
+    expect(doctypeInspect).toMatchObject({ ok: false, code: "UNSAFE_OOXML_XML" });
+
+    const entityZip = zipSync({
+      "word/document.xml": new TextEncoder().encode('<?xml version="1.0"?><!ENTITY xxe SYSTEM "file:///etc/passwd"><w:document/>'),
+    });
+    const entityInspect = inspectAndExtractOoxmlZip(entityZip, "entity.docx", "docx");
+    expect(entityInspect).toMatchObject({ ok: false, code: "UNSAFE_OOXML_XML" });
     const cleanZip = zipSync({ "word/document.xml": new TextEncoder().encode("<w:document/>") });
     const cleanInspect = inspectAndExtractOoxmlZip(cleanZip, "clean.docx", "docx");
     expect(cleanInspect.ok).toBe(true);

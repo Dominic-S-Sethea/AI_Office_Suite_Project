@@ -55,7 +55,7 @@ describe("R2-WP5 — QA, Supply Chain, CI/CD, Docker/Nginx, Scripts & Docs", () 
     const tsconfigApiBuild = JSON.parse(readFileSync(path.resolve("apps/api/tsconfig.build.json"), "utf8")) as {
       include: string[];
     };
-    expect(tsconfigApiBuild.include).toContain("../../engines/integration/src/pgPersistence.ts");
+    expect(tsconfigApiBuild.include).toContain("../../engines/integration/src/**/*.ts");
   });
 
   it("QA-05 & QA-06: validates SPDX WITH exceptions, AGPL/LGPL direct checks, valid CycloneDX license metadata & optional platform scopes", async () => {
@@ -85,8 +85,8 @@ describe("R2-WP5 — QA, Supply Chain, CI/CD, Docker/Nginx, Scripts & Docs", () 
       };
     };
     const bom = generateCycloneDxSbom(process.cwd());
-    expect(bom.components).toHaveLength(620);
-    expect(bom.components.filter((c) => c.scope === "required")).toHaveLength(339);
+    expect(bom.components).toHaveLength(667);
+    expect(bom.components.filter((c) => c.scope === "required")).toHaveLength(393);
 
     for (const c of bom.components) {
       for (const lic of c.licenses ?? []) {
@@ -137,9 +137,13 @@ describe("R2-WP5 — QA, Supply Chain, CI/CD, Docker/Nginx, Scripts & Docs", () 
     expect(auditReport).toContain("pa_usage_ledger");
     expect(auditReport).toContain("POST /api/auth/token");
     expect(auditReport).toContain("apps/workers");
+    expect(auditReport).toContain("/api/bi/dashboards*");
+    expect(auditReport).toContain("/api/v1/ai-visual-editor/*");
 
     const testStrategy = readFileSync(path.resolve("documentation/TEST_STRATEGY.md"), "utf8");
-    expect(testStrategy).toContain("43` Active Test Suites");
-    expect(testStrategy).toContain("all `21` monorepo workspaces + root");
+    expect(testStrategy).toContain("55` Active Test Suites");
+    expect(testStrategy).toContain("all `22` monorepo workspaces + root");
+    expect(testStrategy).toContain("tests/power-bi-dashboard-diagrams.test.ts");
+    expect(testStrategy).toContain("tests/data-analysis-explorer.test.ts");
   });
 });

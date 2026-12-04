@@ -191,8 +191,8 @@ describe("FR-07 BI-00 & Integrated X-VIS — Intelligence Studio Feasibility (BI
     expect(salesEval.cacheHit).toBe(false);
     expect(salesEval.effectiveDepartments).toEqual(["Sales"]);
     expect(salesEval.visualResults.vis_kpi_net_sales?.metricResults["FIN-NET-SALES"]?.value.displayValue).toBe("$80,000.00");
-    expect(salesEval.visualResults.vis_kpi_op_profit?.metricResults["FIN-OPERATING-PROFIT"]?.value.displayValue).toBe("$20,000.00");
-    expect(salesEval.visualResults.vis_kpi_op_profit?.metricResults["FIN-OPERATING-MARGIN"]?.value.displayValue).toBe("25.00%");
+    expect(salesEval.visualResults.vis_kpi_op_profit?.state).toBe("suppressed");
+    expect(salesEval.visualResults.vis_kpi_op_profit?.metricResults).toEqual({});
 
     // Sales-only drill-through strips hidden `cogs` and `opex` columns!
     const salesDetail = engine.drillToPermittedDetail(SALES_VIEWER, POLICY_SALES_ONLY, report.reportId, {});

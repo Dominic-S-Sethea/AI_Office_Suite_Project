@@ -558,7 +558,9 @@ describe("R2-WP4 Frontend, Tiptap v3, Client State, API Parity & WCAG 2.2 AA", (
     render(<App />);
 
     const titleInput = (await waitFor(() => screen.getByLabelText("Document title"), { timeout: 3000 })) as HTMLInputElement;
-    const searchInput = screen.getByLabelText("Search documents by title") as HTMLInputElement;
+    fireEvent.click(screen.getByRole("menuitem", { name: /Files & Docs/i }));
+    fireEvent.click(await waitFor(() => screen.getByRole("menuitem", { name: /All Documents/i })));
+    const searchInput = (await waitFor(() => screen.getByLabelText("Search documents by title"))) as HTMLInputElement;
     expect(searchInput.maxLength).toBe(120);
 
     // Blank title disables Save button
