@@ -422,6 +422,11 @@ function buildEmbeddedStudioBackend(deps: {
 
 export function createApiApp(options: CreateApiAppOptions = {}): Express {
   const authMode = options.authMode ?? "provisional-local";
+  if (authMode === "provisional-local" && process.env.NODE_ENV === "production") {
+    throw new Error(
+      "Refusing to create API app in 'provisional-local' auth mode when NODE_ENV=production. Set AUTH_MODE=jwt-pg.",
+    );
+  }
   if (authMode === "jwt-pg" && !options.db) {
     throw new Error("CreateApiAppOptions.db is required when authMode is 'jwt-pg'.");
   }
@@ -638,6 +643,8 @@ export function createApiApp(options: CreateApiAppOptions = {}): Express {
   app.use(defaultJsonParser);
 
   const noStorePrefixes = [
+    "/api/health",
+    "/api/ready",
     "/api/auth",
     "/api/documents",
     "/api/speech",

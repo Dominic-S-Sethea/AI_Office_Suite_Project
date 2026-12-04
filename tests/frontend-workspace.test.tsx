@@ -949,6 +949,8 @@ describe("Wave 1 Frontend & Tiptap Codec Verification (C8 & C9)", () => {
     const sheet = container.querySelector(".page-sheet");
     expect(sheet?.getAttribute("lang")).toBe("en");
     expect(sheet?.getAttribute("data-doc-language")).toBe("bilingual");
+    expect(sheet?.getAttribute("data-authoring-clarity")).toBe("true");
+    expect(sheet?.getAttribute("data-cursor-ignore")).toBe("true");
     cleanup();
 
     // 4. App LeftNavRail ArrowDown/ArrowRight/ArrowLeft + Viewer Save tooltip & Read-Only badge + Viewer Version History

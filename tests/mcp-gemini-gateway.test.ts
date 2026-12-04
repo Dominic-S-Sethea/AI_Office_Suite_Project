@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { createServer, type Server } from "node:http";
+import { createServer, request as httpRequest, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -1427,5 +1427,56 @@ describe("Gemini Web / Antigravity / Gemini CLI Streamable HTTP MCP Gateway", ()
         DATABASE_URL: "postgres://aios_app:pglite_test_only@127.0.0.1:5432/test",
       }),
     ).toThrow(/MCP_HTTPS_REQUIRED_IN_PRODUCTION/);
+  });
+
+  it("permits IPv6 [::1] Host/Origin loopback requests and scopes GET /oauth/authorize form-action CSP to validated redirect origin", async () => {
+    const port = (mainServer.address() as AddressInfo).port;
+    const ipv6Status = await new Promise<number>((resolve, reject) => {
+      const req = httpRequest(
+        {
+          host: "127.0.0.1",
+          port,
+          method: "GET",
+          path: "/.well-known/oauth-authorization-server",
+          headers: {
+            Host: `[::1]:${port}`,
+            Origin: `http://[::1]:${port}`,
+          },
+        },
+        (res) => {
+          res.resume();
+          res.on("end", () => resolve(res.statusCode ?? 0));
+        },
+      );
+      req.on("error", reject);
+      req.end();
+    });
+    expect(ipv6Status).toBe(200);
+
+    const regRes = await fetch(`${baseUrl}/oauth/register`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        client_name: "CSP Redirect Origin Client",
+        redirect_uris: ["https://vertexaisearch.google.com/oauth-redirect"],
+        token_endpoint_auth_method: "none",
+      }),
+    });
+    expect(regRes.status).toBe(201);
+    const client = (await regRes.json()) as { client_id: string };
+    const { challenge } = generatePkcePair();
+    const consentRes = await fetch(
+      `${baseUrl}/oauth/authorize?${new URLSearchParams({
+        client_id: client.client_id,
+        redirect_uri: "https://vertexaisearch.google.com/oauth-redirect",
+        response_type: "code",
+        code_challenge: challenge,
+        code_challenge_method: "S256",
+      }).toString()}`,
+    );
+    expect(consentRes.status).toBe(200);
+    const csp = consentRes.headers.get("content-security-policy") ?? "";
+    expect(csp).toContain("form-action 'self' https://vertexaisearch.google.com");
+    expect(csp).not.toContain("*");
   });
 });

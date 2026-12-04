@@ -14,7 +14,7 @@ description: AI Office Suite workspace engineering, security, database, Docker, 
 
 ## 3. `24` `FORCE RLS` Invariant & Auxiliary `SECURITY DEFINER` Tables
 - Preserve the exact `24` tenant-scoped `FORCE ROW LEVEL SECURITY` tables invariant asserted under `platform/database/` (Core `8`, XI `7`, PA-00 `9`).
-- For auxiliary platform/UI persistence tables (`user_ui_preferences`, `user_feedback`, `ui_visual_overrides`, `ui_visual_proposals`, `ui_visual_revisions`), keep direct table privileges revoked from `app_runtime` (`REVOKE ALL ... FROM app_runtime`) and expose narrow `SECURITY DEFINER SET search_path = public, pg_temp` RPC functions.
+- For auxiliary platform/UI persistence tables (`user_ui_preferences`, `user_feedback`, `ui_visual_overrides`, `ui_visual_proposals`, `ui_visual_revisions`, `ux_telemetry_events`, `mcp_oauth_*`, `mcp_external_servers`, `migration_batches`, `schema_migrations`), keep direct table privileges revoked from `app_runtime` (`REVOKE ALL ... FROM app_runtime`) and expose narrow `SECURITY DEFINER SET search_path = public, pg_temp` RPC functions.
 - Register new API route prefixes (`/api/ui-layout`, `/api/v1`) immediately in `PROTECTED_API_PREFIXES` (`apps/api/src/routes/authRoutes.ts`) and `noStorePrefixes` (`apps/api/src/app.ts`).
 
 ## 4. Pure CSS `--pm-*` Engine, `DESIGN.md` Token Parity & Khmer Typography

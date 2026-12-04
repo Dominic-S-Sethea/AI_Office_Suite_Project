@@ -1349,6 +1349,8 @@ const DocumentEditorInner = forwardRef<DocumentEditorHandle, DocumentEditorProps
         lang={document.language === "km" ? "km" : "en"}
         data-doc-language={document.language}
         data-paper-surface={effectivePaperSurface}
+        data-authoring-clarity="true"
+        data-cursor-ignore="true"
       >
         <div className="page-header-footer top">
           <span>{document.layout.headerText}</span>

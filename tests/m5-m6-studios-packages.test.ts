@@ -142,8 +142,26 @@ describe("Milestones M5 & M6 — Spreadsheet, Presentation, BI & Reporting Packa
     expect(listRes.status).toBe(200);
     const listData = (await listRes.json()) as {
       spreadsheets: Array<{ workbookId: string; title: string; revision: number }>;
+      total: number;
+      limit: number;
+      offset: number;
     };
     expect(listData.spreadsheets.length).toBeGreaterThanOrEqual(1);
+    expect(listData.total).toBeGreaterThanOrEqual(1);
+    expect(listData.limit).toBe(50);
+    expect(listData.offset).toBe(0);
+
+    const badPageRes = await fetch(`${baseUrl}/api/spreadsheets?limit=0`, { headers: tenantAHeaders });
+    expect(badPageRes.status).toBe(400);
+    expect(((await badPageRes.json()) as { code: string }).code).toBe("VALIDATION_ERROR");
+
+    const presPageRes = await fetch(`${baseUrl}/api/presentations?limit=1&offset=0`, { headers: tenantAHeaders });
+    expect(presPageRes.status).toBe(200);
+    expect((await presPageRes.json()) as { limit: number; offset: number }).toMatchObject({ limit: 1, offset: 0 });
+
+    const biPageRes = await fetch(`${baseUrl}/api/bi/reports?limit=1&offset=0`, { headers: tenantAHeaders });
+    expect(biPageRes.status).toBe(200);
+    expect((await biPageRes.json()) as { limit: number; offset: number }).toMatchObject({ limit: 1, offset: 0 });
     const seededId = listData.spreadsheets[0]!.workbookId;
 
     const getSeedRes = await fetch(`${baseUrl}/api/spreadsheets/${seededId}`, {
@@ -295,6 +313,17 @@ describe("Milestones M5 & M6 — Spreadsheet, Presentation, BI & Reporting Packa
       }),
     });
     expect(tamperedRes.status).toBe(403);
+
+    const tamperedExplanationRes = await fetch(`${baseUrl}/api/spreadsheets/${created.workbookId}/ai/apply`, {
+      method: "POST",
+      headers: tenantAHeaders,
+      body: JSON.stringify({
+        proposal: { ...proposal, explanation: "Tampered explanation" },
+        approved: true,
+      }),
+    });
+    expect(tamperedExplanationRes.status).toBe(403);
+    expect(((await tamperedExplanationRes.json()) as { code: string }).code).toBe("INVALID_PROPOSAL_SIGNATURE");
 
     // Unsigned / forged proposal without signature or createdAt rejected 403
     const { proposalSignature: _omitSig, createdAt: _omitTs, ...unsignedProposal } = proposal;
@@ -769,6 +798,15 @@ describe("Milestones M5 & M6 — Spreadsheet, Presentation, BI & Reporting Packa
 
       const sheets = await store.listSpreadsheets(actor1);
       expect(sheets.length).toBeGreaterThanOrEqual(1);
+      const sheetsPage = await store.listSpreadsheetsPage(actor1, { limit: 1, offset: 0 });
+      expect(sheetsPage.items).toHaveLength(1);
+      expect(sheetsPage.total).toBeGreaterThanOrEqual(1);
+      expect(sheetsPage.limit).toBe(1);
+      expect(sheetsPage.offset).toBe(0);
+      const decksPage = await store.listPresentationsPage(actor1, { limit: 1, offset: 0 });
+      expect(decksPage.items).toHaveLength(1);
+      const biPage = await store.listBiReportsPage(actor1, { limit: 1, offset: 0 });
+      expect(biPage.items).toHaveLength(1);
       const wb = await store.getSpreadsheet(actor1, sheets[0]!.workbookId);
       const updWb = await store.updateSpreadsheet(actor1, wb.workbookId, {
         expectedRevision: wb.revision,

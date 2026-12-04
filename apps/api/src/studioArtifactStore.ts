@@ -97,6 +97,50 @@ export interface SignedSpreadsheetOperationProposal extends SpreadsheetOperation
   proposalSignature?: string;
 }
 
+export interface CollectionPageOptions {
+  limit?: number;
+  offset?: number;
+}
+
+export interface PaginatedResult<T> {
+  items: T[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+function normalizeCollectionPageOptions(options?: CollectionPageOptions): { limit: number; offset: number } {
+  const rawLimit =
+    typeof options?.limit === "number" && Number.isFinite(options.limit) ? Math.trunc(options.limit) : 50;
+  const limit = Math.max(1, Math.min(200, rawLimit));
+  const rawOffset =
+    typeof options?.offset === "number" && Number.isFinite(options.offset) ? Math.trunc(options.offset) : 0;
+  const offset = Math.max(0, Math.min(100_000, rawOffset));
+  return { limit, offset };
+}
+
+function paginateInMemoryItems<T>(items: readonly T[], options?: CollectionPageOptions): PaginatedResult<T> {
+  const { limit, offset } = normalizeCollectionPageOptions(options);
+  return {
+    items: items.slice(offset, offset + limit),
+    total: items.length,
+    limit,
+    offset,
+  };
+}
+
+function parseJsonStringArray(raw: unknown): string[] {
+  let parsed = raw;
+  if (typeof raw === "string") {
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return [];
+    }
+  }
+  return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === "string") : [];
+}
+
 export interface SpreadsheetSummary {
   workbookId: string;
   title: string;
@@ -278,6 +322,7 @@ function canonicalSpreadsheetProposalPayload(
       inputLanguage: proposal.inputLanguage,
       source: proposal.source,
       originalCommand: proposal.originalCommand,
+      explanation: proposal.explanation ?? null,
       createdAt: proposal.createdAt ?? null,
     }),
   );
@@ -819,38 +864,20 @@ export class StudioArtifactStore {
     this.seededScopes.add(sKey);
   }
 
-  private async loadArtifactsByKindPg<T>(
-    actor: ActorContext,
-    kind: ArtifactKind,
-  ): Promise<Array<{ artifactId: string; title: string; currentRevision: number; updatedAt: string; payload: T }>> {
+  private async countArtifactsByKindPg(actor: ActorContext, kind: ArtifactKind): Promise<number> {
     return withTenantTransaction(
       this.db!,
       actor.tenantId,
       async (tx) => {
-        const res = await tx.query<{
-          artifact_id: string;
-          title: string;
-          current_revision: number;
-          updated_at: string;
-          payload_json: T | string | null;
-        }>(
-          `SELECT a.artifact_id, a.title, a.current_revision, a.updated_at::text, r.payload_json
+        const res = await tx.query<{ cnt: number }>(
+          `SELECT COUNT(*)::int AS cnt
            FROM xi_artifacts a
            JOIN xi_artifact_revisions r
              ON r.tenant_id = a.tenant_id AND r.artifact_id = a.artifact_id AND r.revision = a.current_revision
-           WHERE a.tenant_id = $1::uuid AND a.workspace_id = $2::uuid AND a.kind = $3
-           ORDER BY a.updated_at DESC`,
+           WHERE a.tenant_id = $1::uuid AND a.workspace_id = $2::uuid AND a.kind = $3 AND r.payload_json IS NOT NULL`,
           [actor.tenantId, actor.workspaceId, kind],
         );
-        return res.rows
-          .filter((row) => row.payload_json !== null)
-          .map((row) => ({
-            artifactId: row.artifact_id,
-            title: row.title,
-            currentRevision: Number(row.current_revision),
-            updatedAt: row.updated_at,
-            payload: typeof row.payload_json === "string" ? (JSON.parse(row.payload_json) as T) : row.payload_json!,
-          }));
+        return Number(res.rows[0]?.cnt ?? 0);
       },
       actor.workspaceId,
     );
@@ -955,21 +982,66 @@ export class StudioArtifactStore {
   // SPREADSHEET STUDIO
   // =========================================================================
 
-  async listSpreadsheets(actor: ActorContext): Promise<SpreadsheetSummary[]> {
+  async listSpreadsheetsPage(
+    actor: ActorContext,
+    options?: CollectionPageOptions,
+  ): Promise<PaginatedResult<SpreadsheetSummary>> {
     this.assertPolicy(actor, "spreadsheet", "read");
     await this.ensureSeededForScope(actor);
+    const { limit, offset } = normalizeCollectionPageOptions(options);
 
     if (this.db) {
-      const rows = await this.loadArtifactsByKindPg<SpreadsheetWorkbook>(actor, "spreadsheet");
-      return rows.map((r) => ({
-        workbookId: r.payload.workbookId,
-        title: r.payload.title,
-        revision: r.payload.revision,
-        dateSystem: r.payload.dateSystem,
-        sheetCount: r.payload.sheets.length,
-        sheetNames: r.payload.sheets.map((s) => s.name),
-        updatedAt: r.updatedAt,
-      }));
+      const page = await withTenantTransaction(
+        this.db,
+        actor.tenantId,
+        async (tx) => {
+          const res = await tx.query<{
+            workbook_id: string;
+            title: string;
+            revision: number;
+            date_system: string;
+            sheet_count: number;
+            sheet_names_json: unknown;
+            updated_at: string;
+            total_count: number;
+          }>(
+            `SELECT
+               COALESCE(r.payload_json->>'workbookId', a.artifact_id) AS workbook_id,
+               COALESCE(r.payload_json->>'title', a.title) AS title,
+               COALESCE((r.payload_json->>'revision')::int, a.current_revision) AS revision,
+               COALESCE(r.payload_json->>'dateSystem', '1900') AS date_system,
+               COALESCE(jsonb_array_length(r.payload_json->'sheets'), 0)::int AS sheet_count,
+               COALESCE(
+                 (SELECT jsonb_agg(s->>'name') FROM jsonb_array_elements(COALESCE(r.payload_json->'sheets', '[]'::jsonb)) AS s),
+                 '[]'::jsonb
+               ) AS sheet_names_json,
+               a.updated_at::text AS updated_at,
+               COUNT(*) OVER()::int AS total_count
+             FROM xi_artifacts a
+             JOIN xi_artifact_revisions r
+               ON r.tenant_id = a.tenant_id AND r.artifact_id = a.artifact_id AND r.revision = a.current_revision
+             WHERE a.tenant_id = $1::uuid AND a.workspace_id = $2::uuid AND a.kind = 'spreadsheet' AND r.payload_json IS NOT NULL
+             ORDER BY a.updated_at DESC
+             LIMIT $3 OFFSET $4`,
+            [actor.tenantId, actor.workspaceId, limit, offset],
+          );
+          const items: SpreadsheetSummary[] = res.rows.map((r) => ({
+            workbookId: r.workbook_id,
+            title: r.title,
+            revision: Number(r.revision),
+            dateSystem: r.date_system === "1904" ? "1904" : "1900",
+            sheetCount: Number(r.sheet_count),
+            sheetNames: parseJsonStringArray(r.sheet_names_json),
+            updatedAt: r.updated_at,
+          }));
+          const total = res.rows.length > 0 ? Number(res.rows[0]!.total_count) : null;
+          return { items, total };
+        },
+        actor.workspaceId,
+      );
+      const total =
+        page.total !== null ? page.total : offset === 0 ? 0 : await this.countArtifactsByKindPg(actor, "spreadsheet");
+      return { items: page.items, total, limit, offset };
     }
 
     const out: SpreadsheetSummary[] = [];
@@ -986,7 +1058,13 @@ export class StudioArtifactStore {
         });
       }
     }
-    return out.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    out.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    return paginateInMemoryItems(out, { limit, offset });
+  }
+
+  async listSpreadsheets(actor: ActorContext): Promise<SpreadsheetSummary[]> {
+    const page = await this.listSpreadsheetsPage(actor, { limit: 200, offset: 0 });
+    return page.items;
   }
 
   async getSpreadsheet(actor: ActorContext, workbookId: string): Promise<SpreadsheetWorkbook> {
@@ -1321,22 +1399,66 @@ export class StudioArtifactStore {
   // PRESENTATION STUDIO
   // =========================================================================
 
-  async listPresentations(actor: ActorContext): Promise<PresentationSummary[]> {
+  async listPresentationsPage(
+    actor: ActorContext,
+    options?: CollectionPageOptions,
+  ): Promise<PaginatedResult<PresentationSummary>> {
     this.assertPolicy(actor, "presentation", "read");
     await this.ensureSeededForScope(actor);
+    const { limit, offset } = normalizeCollectionPageOptions(options);
 
     if (this.db) {
-      const rows = await this.loadArtifactsByKindPg<StudioPresentation>(actor, "presentation");
-      return rows.map((r) => ({
-        presentationId: r.payload.presentationId,
-        title: r.payload.title,
-        language: r.payload.language,
-        revision: r.payload.revision,
-        status: r.payload.status,
-        slideCount: r.payload.slides.length,
-        themeId: r.payload.theme.themeId,
-        updatedAt: r.payload.updatedAt,
-      }));
+      const page = await withTenantTransaction(
+        this.db,
+        actor.tenantId,
+        async (tx) => {
+          const res = await tx.query<{
+            presentation_id: string;
+            title: string;
+            language: string;
+            revision: number;
+            status: string;
+            slide_count: number;
+            theme_id: string;
+            updated_at: string;
+            total_count: number;
+          }>(
+            `SELECT
+               COALESCE(r.payload_json->>'presentationId', a.artifact_id) AS presentation_id,
+               COALESCE(r.payload_json->>'title', a.title) AS title,
+               COALESCE(r.payload_json->>'language', 'en') AS language,
+               COALESCE((r.payload_json->>'revision')::int, a.current_revision) AS revision,
+               COALESCE(r.payload_json->>'status', a.lifecycle_status, 'draft') AS status,
+               COALESCE(jsonb_array_length(r.payload_json->'slides'), 0)::int AS slide_count,
+               COALESCE(r.payload_json->'theme'->>'themeId', 'theme_corporate_navy') AS theme_id,
+               COALESCE(r.payload_json->>'updatedAt', a.updated_at::text) AS updated_at,
+               COUNT(*) OVER()::int AS total_count
+             FROM xi_artifacts a
+             JOIN xi_artifact_revisions r
+               ON r.tenant_id = a.tenant_id AND r.artifact_id = a.artifact_id AND r.revision = a.current_revision
+             WHERE a.tenant_id = $1::uuid AND a.workspace_id = $2::uuid AND a.kind = 'presentation' AND r.payload_json IS NOT NULL
+             ORDER BY COALESCE(r.payload_json->>'updatedAt', a.updated_at::text) DESC
+             LIMIT $3 OFFSET $4`,
+            [actor.tenantId, actor.workspaceId, limit, offset],
+          );
+          const items: PresentationSummary[] = res.rows.map((r) => ({
+            presentationId: r.presentation_id,
+            title: r.title,
+            language: (r.language === "km" || r.language === "bilingual" ? r.language : "en") as StudioPresentation["language"],
+            revision: Number(r.revision),
+            status: r.status as StudioPresentation["status"],
+            slideCount: Number(r.slide_count),
+            themeId: r.theme_id,
+            updatedAt: r.updated_at,
+          }));
+          const total = res.rows.length > 0 ? Number(res.rows[0]!.total_count) : null;
+          return { items, total };
+        },
+        actor.workspaceId,
+      );
+      const total =
+        page.total !== null ? page.total : offset === 0 ? 0 : await this.countArtifactsByKindPg(actor, "presentation");
+      return { items: page.items, total, limit, offset };
     }
 
     const out: PresentationSummary[] = [];
@@ -1354,7 +1476,13 @@ export class StudioArtifactStore {
         });
       }
     }
-    return out.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    out.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    return paginateInMemoryItems(out, { limit, offset });
+  }
+
+  async listPresentations(actor: ActorContext): Promise<PresentationSummary[]> {
+    const page = await this.listPresentationsPage(actor, { limit: 200, offset: 0 });
+    return page.items;
   }
 
   async getPresentation(actor: ActorContext, presentationId: string): Promise<StudioPresentation> {
@@ -1661,22 +1789,69 @@ export class StudioArtifactStore {
     return engineId;
   }
 
-  async listBiReports(actor: ActorContext): Promise<BiReportSummary[]> {
+  async listBiReportsPage(
+    actor: ActorContext,
+    options?: CollectionPageOptions,
+  ): Promise<PaginatedResult<BiReportSummary>> {
     this.assertPolicy(actor, "dashboard", "read");
     await this.ensureSeededForScope(actor);
+    const { limit, offset } = normalizeCollectionPageOptions(options);
 
     if (this.db) {
-      const rows = await this.loadArtifactsByKindPg<StudioReport>(actor, "dashboard");
-      return rows.map((r) => ({
-        reportId: r.payload.reportId,
-        title: r.payload.title,
-        revision: r.payload.revision,
-        status: r.payload.status,
-        datasetManifestId: r.payload.datasetManifestId,
-        datasetVersion: r.payload.datasetVersion,
-        visualCount: r.payload.pages.reduce((acc, p) => acc + p.visuals.length, 0),
-        lastComputedAt: r.payload.lastComputedAt,
-      }));
+      const page = await withTenantTransaction(
+        this.db,
+        actor.tenantId,
+        async (tx) => {
+          const res = await tx.query<{
+            report_id: string;
+            title: string;
+            revision: number;
+            status: string;
+            dataset_manifest_id: string;
+            dataset_version: number;
+            visual_count: number;
+            last_computed_at: string;
+            total_count: number;
+          }>(
+            `SELECT
+               COALESCE(r.payload_json->>'reportId', a.artifact_id) AS report_id,
+               COALESCE(r.payload_json->>'title', a.title) AS title,
+               COALESCE((r.payload_json->>'revision')::int, a.current_revision) AS revision,
+               COALESCE(r.payload_json->>'status', a.lifecycle_status, 'draft') AS status,
+               COALESCE(r.payload_json->>'datasetManifestId', '') AS dataset_manifest_id,
+               COALESCE((r.payload_json->>'datasetVersion')::int, 1) AS dataset_version,
+               COALESCE(
+                 (SELECT SUM(jsonb_array_length(COALESCE(p->'visuals', '[]'::jsonb))) FROM jsonb_array_elements(COALESCE(r.payload_json->'pages', '[]'::jsonb)) AS p),
+                 0
+               )::int AS visual_count,
+               COALESCE(r.payload_json->>'lastComputedAt', a.updated_at::text) AS last_computed_at,
+               COUNT(*) OVER()::int AS total_count
+             FROM xi_artifacts a
+             JOIN xi_artifact_revisions r
+               ON r.tenant_id = a.tenant_id AND r.artifact_id = a.artifact_id AND r.revision = a.current_revision
+             WHERE a.tenant_id = $1::uuid AND a.workspace_id = $2::uuid AND a.kind = 'dashboard' AND r.payload_json IS NOT NULL
+             ORDER BY COALESCE(r.payload_json->>'lastComputedAt', a.updated_at::text) DESC
+             LIMIT $3 OFFSET $4`,
+            [actor.tenantId, actor.workspaceId, limit, offset],
+          );
+          const items: BiReportSummary[] = res.rows.map((r) => ({
+            reportId: r.report_id,
+            title: r.title,
+            revision: Number(r.revision),
+            status: r.status as StudioReport["status"],
+            datasetManifestId: r.dataset_manifest_id,
+            datasetVersion: Number(r.dataset_version),
+            visualCount: Number(r.visual_count),
+            lastComputedAt: r.last_computed_at,
+          }));
+          const total = res.rows.length > 0 ? Number(res.rows[0]!.total_count) : null;
+          return { items, total };
+        },
+        actor.workspaceId,
+      );
+      const total =
+        page.total !== null ? page.total : offset === 0 ? 0 : await this.countArtifactsByKindPg(actor, "dashboard");
+      return { items: page.items, total, limit, offset };
     }
 
     const out: BiReportSummary[] = [];
@@ -1694,7 +1869,13 @@ export class StudioArtifactStore {
         });
       }
     }
-    return out.sort((a, b) => b.lastComputedAt.localeCompare(a.lastComputedAt));
+    out.sort((a, b) => b.lastComputedAt.localeCompare(a.lastComputedAt));
+    return paginateInMemoryItems(out, { limit, offset });
+  }
+
+  async listBiReports(actor: ActorContext): Promise<BiReportSummary[]> {
+    const page = await this.listBiReportsPage(actor, { limit: 200, offset: 0 });
+    return page.items;
   }
 
   async getBiReport(actor: ActorContext, reportId: string): Promise<StudioReport> {
@@ -2138,25 +2319,69 @@ export class StudioArtifactStore {
   // WORKFLOW REPORTING PACKAGES & OUTBOX
   // =========================================================================
 
-  private async loadReportingPackagesPg(actor: ActorContext): Promise<ReportingPackageManifest[]> {
+  private async loadReportingPackagesPagePg(
+    actor: ActorContext,
+    limit: number,
+    offset: number,
+  ): Promise<PaginatedResult<ReportingPackageManifest>> {
     return withTenantTransaction(
       this.db!,
       actor.tenantId,
       async (tx) => {
-        const res = await tx.query<{ manifest_json: ReportingPackageManifest | string }>(
-          `SELECT manifest_json FROM xi_reporting_packages
+        const res = await tx.query<{
+          manifest_json: ReportingPackageManifest | string;
+          total_count: number;
+        }>(
+          `SELECT manifest_json, COUNT(*) OVER()::int AS total_count
+           FROM xi_reporting_packages
            WHERE tenant_id = $1::uuid AND workspace_id = $2::uuid
-           ORDER BY package_id ASC, package_version DESC`,
-          [actor.tenantId, actor.workspaceId],
+           ORDER BY package_id ASC, package_version DESC
+           LIMIT $3 OFFSET $4`,
+          [actor.tenantId, actor.workspaceId, limit, offset],
         );
-        return res.rows.map((r) =>
+        const items = res.rows.map((r) =>
           typeof r.manifest_json === "string"
             ? (JSON.parse(r.manifest_json) as ReportingPackageManifest)
             : r.manifest_json,
         );
+        let total = res.rows.length > 0 ? Number(res.rows[0]!.total_count) : 0;
+        if (res.rows.length === 0 && offset > 0) {
+          const cntRes = await tx.query<{ cnt: number }>(
+            `SELECT COUNT(*)::int AS cnt FROM xi_reporting_packages WHERE tenant_id = $1::uuid AND workspace_id = $2::uuid`,
+            [actor.tenantId, actor.workspaceId],
+          );
+          total = Number(cntRes.rows[0]?.cnt ?? 0);
+        }
+        return { items, total, limit, offset };
       },
       actor.workspaceId,
     );
+  }
+
+  async listReportingPackagesPage(
+    actor: ActorContext,
+    options?: CollectionPageOptions,
+  ): Promise<PaginatedResult<ReportingPackageManifest>> {
+    this.assertPolicy(actor, "reporting_package", "read");
+    await this.ensureSeededForScope(actor);
+    const { limit, offset } = normalizeCollectionPageOptions(options);
+
+    if (this.db) {
+      return this.loadReportingPackagesPagePg(actor, limit, offset);
+    }
+
+    const out: ReportingPackageManifest[] = [];
+    for (const rec of this.reportingPackages.values()) {
+      if (rec.tenantId === actor.tenantId && rec.workspaceId === actor.workspaceId) {
+        out.push(structuredClone(rec.manifest));
+      }
+    }
+    return paginateInMemoryItems(out, { limit, offset });
+  }
+
+  async listReportingPackages(actor: ActorContext): Promise<ReportingPackageManifest[]> {
+    const page = await this.listReportingPackagesPage(actor, { limit: 200, offset: 0 });
+    return page.items;
   }
 
   private async loadSingleReportingPackagePg(
@@ -2189,23 +2414,6 @@ export class StudioArtifactStore {
       },
       actor.workspaceId,
     );
-  }
-
-  async listReportingPackages(actor: ActorContext): Promise<ReportingPackageManifest[]> {
-    this.assertPolicy(actor, "reporting_package", "read");
-    await this.ensureSeededForScope(actor);
-
-    if (this.db) {
-      return this.loadReportingPackagesPg(actor);
-    }
-
-    const out: ReportingPackageManifest[] = [];
-    for (const rec of this.reportingPackages.values()) {
-      if (rec.tenantId === actor.tenantId && rec.workspaceId === actor.workspaceId) {
-        out.push(structuredClone(rec.manifest));
-      }
-    }
-    return out;
   }
 
   async getReportingPackage(
@@ -2714,9 +2922,13 @@ export class StudioArtifactStore {
     return { package: publishedPkg, outboxEvent: structuredClone(outboxEvent) };
   }
 
-  async listOutboxEvents(actor: ActorContext): Promise<OutboxEventRecord[]> {
+  async listOutboxEventsPage(
+    actor: ActorContext,
+    options?: CollectionPageOptions,
+  ): Promise<PaginatedResult<OutboxEventRecord>> {
     this.assertPolicy(actor, "reporting_package", "read");
     await this.ensureSeededForScope(actor);
+    const { limit, offset } = normalizeCollectionPageOptions(options);
 
     if (this.db) {
       return withTenantTransaction(
@@ -2732,14 +2944,16 @@ export class StudioArtifactStore {
             idempotency_key: string;
             status: "pending" | "dispatched";
             created_at: string;
+            total_count: number;
           }>(
-            `SELECT event_id::text, event_type, aggregate_type, aggregate_id, payload_json, idempotency_key, status, created_at::text
+            `SELECT event_id::text, event_type, aggregate_type, aggregate_id, payload_json, idempotency_key, status, created_at::text, COUNT(*) OVER()::int AS total_count
              FROM xi_outbox_events
              WHERE tenant_id = $1::uuid AND (workspace_id IS NULL OR workspace_id = $2::uuid)
-             ORDER BY created_at ASC`,
-            [actor.tenantId, actor.workspaceId],
+             ORDER BY created_at ASC
+             LIMIT $3 OFFSET $4`,
+            [actor.tenantId, actor.workspaceId, limit, offset],
           );
-          return res.rows.map((r) => ({
+          const items: OutboxEventRecord[] = res.rows.map((r) => ({
             eventId: r.event_id,
             eventType: r.event_type,
             aggregateType: r.aggregate_type,
@@ -2752,12 +2966,27 @@ export class StudioArtifactStore {
             status: r.status,
             createdAt: r.created_at,
           }));
+          let total = res.rows.length > 0 ? Number(res.rows[0]!.total_count) : 0;
+          if (res.rows.length === 0 && offset > 0) {
+            const cntRes = await tx.query<{ cnt: number }>(
+              `SELECT COUNT(*)::int AS cnt FROM xi_outbox_events WHERE tenant_id = $1::uuid AND (workspace_id IS NULL OR workspace_id = $2::uuid)`,
+              [actor.tenantId, actor.workspaceId],
+            );
+            total = Number(cntRes.rows[0]?.cnt ?? 0);
+          }
+          return { items, total, limit, offset };
         },
         actor.workspaceId,
       );
     }
 
-    return structuredClone(this.outboxByScope.get(scopeKey(actor.tenantId, actor.workspaceId)) ?? []);
+    const items = structuredClone(this.outboxByScope.get(scopeKey(actor.tenantId, actor.workspaceId)) ?? []);
+    return paginateInMemoryItems(items, { limit, offset });
+  }
+
+  async listOutboxEvents(actor: ActorContext): Promise<OutboxEventRecord[]> {
+    const page = await this.listOutboxEventsPage(actor, { limit: 200, offset: 0 });
+    return page.items;
   }
 }
 

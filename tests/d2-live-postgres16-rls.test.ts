@@ -513,6 +513,18 @@ describeLivePg("Phase 1 — Real PostgreSQL 16 Verification (RLS, Pooled Isolati
       }),
     ).rejects.toThrow(/permission denied/i);
 
+    await expect(
+      withTenantTransaction(db, TENANT_ALPHA, async (tx) => {
+        await tx.query("SELECT 1 FROM migration_batches");
+      }),
+    ).rejects.toThrow(/permission denied/i);
+
+    await expect(
+      withTenantTransaction(db, TENANT_ALPHA, async (tx) => {
+        await tx.query("SELECT 1 FROM schema_migrations");
+      }),
+    ).rejects.toThrow(/permission denied/i);
+
     // 6. Pooled connection isolation stress test (20 parallel interleaved transactions + deliberate rollbacks)
     const smallPoolDb = new NodePgDatabaseAdapter(LIVE_PG_URL!, { max: 2 });
     try {

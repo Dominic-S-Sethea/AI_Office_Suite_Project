@@ -88,23 +88,40 @@ describe("UX Behavior Telemetry & Usability Insights Platform", () => {
         prompt: "Summarize Q4 financials",
         query: "confidential merger",
         token: ["sk", "proj", "secret123456789012345678901234"].join("-"),
+        user: "alice",
+        userId: "u-secret",
+        ip: "10.0.0.1",
+        clientIp: "192.168.1.1",
+        url: "https://internal.local/secret",
+        pageUrl: "https://internal.local/doc",
+        filename: "payroll-2026.csv",
         __proto__: { polluted: true },
         reason: "Timeout contacting bob@example.com with sk-12345678901234567890",
         clickCount: 4,
         hadUnsaved: true,
+        tooltip: "Save tooltip",
       });
 
       expect(clean).not.toHaveProperty("email");
       expect(clean).not.toHaveProperty("prompt");
       expect(clean).not.toHaveProperty("query");
       expect(clean).not.toHaveProperty("token");
+      expect(clean).not.toHaveProperty("user");
+      expect(clean).not.toHaveProperty("userId");
+      expect(clean).not.toHaveProperty("ip");
+      expect(clean).not.toHaveProperty("clientIp");
+      expect(clean).not.toHaveProperty("url");
+      expect(clean).not.toHaveProperty("pageUrl");
+      expect(clean).not.toHaveProperty("filename");
       expect(clean.clickCount).toBe(4);
       expect(clean.hadUnsaved).toBe(true);
+      expect(clean.tooltip).toBe("Save tooltip");
       expect(String(clean.reason)).toContain("[REDACTED_EMAIL]");
       expect(String(clean.reason)).toContain("[REDACTED]");
       expect(String(clean.reason)).not.toContain("bob@example.com");
 
       expect(escapeCsvCell("=CMD|'/C calc'!A0")).toBe("'=CMD|'/C calc'!A0");
+      expect(escapeCsvCell("  =CMD|'/C calc'!A0")).toBe("'  =CMD|'/C calc'!A0");
       expect(escapeCsvCell("+SUM(A1:A2)")).toBe("'+SUM(A1:A2)");
       expect(escapeCsvCell("-2+3")).toBe("'-2+3");
       expect(escapeCsvCell("@HYPERLINK(\"http://evil\")")).toBe("\"'@HYPERLINK(\"\"http://evil\"\")\"");

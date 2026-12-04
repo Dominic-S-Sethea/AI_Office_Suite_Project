@@ -17,3 +17,4 @@ tests/artifacts/*
 !tests/artifacts/.gitkeep
 .impeccable/config.local.json
 .impeccable/hook.cache.json
+.diagram-design

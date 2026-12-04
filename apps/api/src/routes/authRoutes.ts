@@ -236,7 +236,8 @@ export function registerAuthAndMetricsRoutes(app: Express, deps: AuthRoutesDeps)
       app.use(prefix, apiLimiter.middleware);
     }
   }
-  app.get("/api/metrics", (req, res, next) => {
+  const provisionalMetricsLimiters: RequestHandler[] = rateLimitEnabled ? [apiLimiter.middleware] : [];
+  app.get("/api/metrics", ...provisionalMetricsLimiters, (req, res, next) => {
     try {
       const actor = resolvePrototypeActor(req);
       assertCanPerform(actor, "metrics", "read");

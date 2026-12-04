@@ -32,6 +32,7 @@ import { DocumentEngineError, getBlockPlainText } from "@ai-office-suite/documen
 import { AuthenticationError } from "@ai-office-suite/identity";
 import { CrossModuleIntegrationEngine, IntegrationError } from "@ai-office-suite/integration-engine";
 import type { DocumentGateway } from "../documentGateway.ts";
+import { collectionPaginationQuerySchema, paginateCollection } from "./spreadsheetRoutes.ts";
 
 const SAFE_ID_PARAM = /^[^\s/\\]{1,160}$/;
 
@@ -83,6 +84,7 @@ const listMetricsQuerySchema = z.object({
   metricId: z.string().trim().min(1).max(80).optional(),
   datasetVersion: z.coerce.number().int().min(1).max(1_000_000).optional(),
   allVersions: z.enum(["true", "false"]).optional(),
+  ...collectionPaginationQuerySchema.shape,
 });
 
 const createLinkBodySchema = z
@@ -116,6 +118,7 @@ const createLinkBodySchema = z
 const listLinksQuerySchema = z.object({
   tenantId: z.string().trim().min(1).max(160).optional(),
   documentId: z.string().trim().min(1).max(160).optional(),
+  ...collectionPaginationQuerySchema.shape,
 });
 
 const refreshApplyBodySchema = z.object({
@@ -1538,13 +1541,20 @@ export function registerAnalyticsAndIntegrationRoutes(
         includeAllVersions: parsed.data.allVersions === "true",
       });
 
+      const page = paginateCollection(metrics, {
+        limit: parsed.data.limit,
+        offset: parsed.data.offset,
+      });
+
       res.json({
         tenantId: actor.tenantId,
         workspaceId: actor.workspaceId,
         policyId: "FIN-POL-V1",
         approvalStatus: "certified",
-        total: metrics.length,
-        metrics,
+        total: page.total,
+        limit: page.limit,
+        offset: page.offset,
+        metrics: page.items,
         catalog: store.listMetricDefinitions(),
       });
     } catch (err) {
@@ -1614,11 +1624,17 @@ export function registerAnalyticsAndIntegrationRoutes(
       const links = store.listLinks(actor, {
         ...(parsed.data.documentId ? { documentId: parsed.data.documentId } : {}),
       });
+      const page = paginateCollection(links, {
+        limit: parsed.data.limit,
+        offset: parsed.data.offset,
+      });
       res.json({
         tenantId: actor.tenantId,
         workspaceId: actor.workspaceId,
-        total: links.length,
-        links,
+        total: page.total,
+        limit: page.limit,
+        offset: page.offset,
+        links: page.items,
       });
     } catch (err) {
       sendKnownAnalyticsError(err, res, next);

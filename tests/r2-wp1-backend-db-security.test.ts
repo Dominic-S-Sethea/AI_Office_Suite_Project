@@ -749,4 +749,72 @@ describe("R2-WP1 — Backend, DB, Auth, Security, Storage & Recovery Remediation
       await db.close();
     }
   });
+
+  it("P3 polish: refuses provisional-local createApiApp in production, sets no-store on health/ready, rate-limits /api/metrics, revokes migration table privileges & paginates dashboards/explorer", async () => {
+    const prevNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+    try {
+      expect(() => createApiApp({ authMode: "provisional-local", inMemory: true })).toThrow(/provisional-local/i);
+    } finally {
+      if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = prevNodeEnv;
+    }
+
+    const pgliteDb = new PgliteDatabaseAdapter();
+    try {
+      await pgliteDb.ready();
+      await initializePostgreSqlSchema(pgliteDb);
+      const privRes = await pgliteDb.query<{ mig_sel: boolean; batch_sel: boolean }>(
+        `SELECT
+           has_table_privilege('app_runtime', 'public.schema_migrations', 'SELECT') AS mig_sel,
+           has_table_privilege('app_runtime', 'public.migration_batches', 'SELECT') AS batch_sel`,
+      );
+      expect(privRes.rows[0]).toEqual({ mig_sel: false, batch_sel: false });
+    } finally {
+      await pgliteDb.close();
+    }
+
+    const app = createApiApp({
+      inMemory: true,
+      rateLimit: { enabled: true, apiMaxPerWindow: 2, windowMs: 60_000 },
+    });
+    const { server, baseUrl } = await listenTemp(app);
+    try {
+      const healthRes = await fetch(`${baseUrl}/api/health`);
+      expect(healthRes.status).toBe(200);
+      expect(healthRes.headers.get("cache-control")).toBe("no-store, max-age=0");
+
+      const readyRes = await fetch(`${baseUrl}/api/ready`);
+      expect(readyRes.status).toBe(200);
+      expect(readyRes.headers.get("cache-control")).toBe("no-store, max-age=0");
+
+      const ownerHeaders = { "x-workspace-role": "owner" };
+      expect((await fetch(`${baseUrl}/api/metrics`, { headers: ownerHeaders })).status).toBe(200);
+      expect((await fetch(`${baseUrl}/api/metrics`, { headers: ownerHeaders })).status).toBe(200);
+      const limitedRes = await fetch(`${baseUrl}/api/metrics`, { headers: ownerHeaders });
+      expect(limitedRes.status).toBe(429);
+      expect(((await limitedRes.json()) as { code: string }).code).toBe("RATE_LIMITED");
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+
+    const unlimitedApp = createApiApp({ inMemory: true, rateLimit: { enabled: false } });
+    const srv2 = await listenTemp(unlimitedApp);
+    try {
+      const dashRes = await fetch(`${srv2.baseUrl}/api/bi/dashboards?limit=1&offset=0`);
+      expect(dashRes.status).toBe(200);
+      const dashBody = (await dashRes.json()) as { dashboards: unknown[]; limit: number; offset: number };
+      expect(dashBody.limit).toBe(1);
+      expect(dashBody.offset).toBe(0);
+      expect(dashBody.dashboards.length).toBeLessThanOrEqual(1);
+
+      expect((await fetch(`${srv2.baseUrl}/api/bi/dashboards?limit=0`)).status).toBe(400);
+
+      const expRes = await fetch(`${srv2.baseUrl}/api/analytics/explorer/datasets?limit=1&offset=0`);
+      expect(expRes.status).toBe(200);
+      expect((await expRes.json()) as { limit: number; offset: number }).toMatchObject({ limit: 1, offset: 0 });
+    } finally {
+      await new Promise<void>((resolve) => srv2.server.close(() => resolve()));
+    }
+  });
 });

@@ -155,12 +155,12 @@
   padding: 8px;
   border-radius: 10px;
   border: 1px solid var(--pm-border, var(--border, rgba(215, 231, 255, 0.16)));
-  background: rgba(5, 11, 22, 0.72);
+  background: var(--pm-surface-sub-bg, var(--surface-muted, rgba(5, 11, 22, 0.72)));
   flex: none;
 }
 
 .pm-tm-studio[data-theme="light"] .pm-tm-preview-stage {
-  background: rgba(15, 23, 42, 0.05);
+  background: var(--pm-surface-sub-bg, var(--surface-subtle, rgba(15, 23, 42, 0.05)));
 }
 
 .pm-tm-preview-meta {
@@ -387,12 +387,12 @@ html:root[data-pm-theme] .pm-app-shell .pm-tm-range:focus {
   place-items: center;
   border-radius: 8px;
   border: 1px solid var(--pm-border, var(--border, rgba(215, 231, 255, 0.16)));
-  background: rgba(5, 11, 22, 0.74);
+  background: var(--pm-surface-sub-bg, var(--surface-muted, rgba(5, 11, 22, 0.74)));
   flex: none;
 }
 
 .pm-tm-studio[data-theme="light"] .pm-tm-option-art {
-  background: rgba(15, 23, 42, 0.05);
+  background: var(--pm-surface-sub-bg, var(--surface-subtle, rgba(15, 23, 42, 0.05)));
 }
 
 .pm-tm-option-artwork {

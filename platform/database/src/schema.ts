@@ -239,6 +239,8 @@ GRANT SELECT, INSERT, UPDATE ON organizations, memberships, workspaces, document
 REVOKE ALL ON TABLE users FROM app_runtime;
 REVOKE ALL ON TABLE revoked_session_tokens FROM app_runtime;
 REVOKE ALL ON TABLE api_rate_limits FROM app_runtime;
+REVOKE ALL ON TABLE migration_batches FROM app_runtime;
+REVOKE ALL ON TABLE schema_migrations FROM app_runtime;
 GRANT SELECT (user_id, email, token_version, status, created_at) ON users TO app_runtime;
 GRANT DELETE ON idempotency_keys TO app_runtime;
 GRANT SELECT, INSERT ON document_versions, audit_logs, ai_applied_operations TO app_runtime;
@@ -625,6 +627,18 @@ export async function initializePostgreSqlSchema(
         existing.rows[0]?.membership_cols_present &&
         existing.rows[0]?.auth_fn_present
       ) {
+        await tx.exec(`
+          DO $$
+          BEGIN
+            IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_runtime') THEN
+              REVOKE ALL ON TABLE schema_migrations FROM app_runtime;
+              IF to_regclass('public.migration_batches') IS NOT NULL THEN
+                REVOKE ALL ON TABLE migration_batches FROM app_runtime;
+              END IF;
+            END IF;
+          END
+          $$;
+        `);
         return { applied: false, version: CORE_SCHEMA_VERSION };
       }
     }

@@ -9,6 +9,7 @@ import type {
 import type { ConcurrencyGate } from "./documentRoutes.ts";
 import type { StudioArtifactStore } from "../studioArtifactStore.ts";
 import {
+  collectionPaginationQuerySchema,
   handleStudioRouteError,
   isValidStudioIdParam,
   safeStudioDownloadFilename,
@@ -207,8 +208,13 @@ export function registerPresentationBiPackageRoutes(
     try {
       setNoStoreHeaders(res);
       const actor = getActor(req);
-      const presentations = await store.listPresentations(actor);
-      res.json({ presentations, total: presentations.length });
+      const parsedQuery = collectionPaginationQuerySchema.safeParse(req.query);
+      if (!parsedQuery.success) {
+        res.status(400).json({ error: "Invalid pagination query", code: "VALIDATION_ERROR", issues: parsedQuery.error.issues });
+        return;
+      }
+      const page = await store.listPresentationsPage(actor, parsedQuery.data);
+      res.json({ presentations: page.items, total: page.total, limit: page.limit, offset: page.offset });
     } catch (err) {
       handleStudioRouteError(err, res, next);
     }
@@ -343,8 +349,13 @@ export function registerPresentationBiPackageRoutes(
     try {
       setNoStoreHeaders(res);
       const actor = getActor(req);
-      const reports = await store.listBiReports(actor);
-      res.json({ reports, total: reports.length });
+      const parsedQuery = collectionPaginationQuerySchema.safeParse(req.query);
+      if (!parsedQuery.success) {
+        res.status(400).json({ error: "Invalid pagination query", code: "VALIDATION_ERROR", issues: parsedQuery.error.issues });
+        return;
+      }
+      const page = await store.listBiReportsPage(actor, parsedQuery.data);
+      res.json({ reports: page.items, total: page.total, limit: page.limit, offset: page.offset });
     } catch (err) {
       handleStudioRouteError(err, res, next);
     }
@@ -448,8 +459,13 @@ export function registerPresentationBiPackageRoutes(
     try {
       setNoStoreHeaders(res);
       const actor = getActor(req);
-      const packages = await store.listReportingPackages(actor);
-      res.json({ packages, total: packages.length });
+      const parsedQuery = collectionPaginationQuerySchema.safeParse(req.query);
+      if (!parsedQuery.success) {
+        res.status(400).json({ error: "Invalid pagination query", code: "VALIDATION_ERROR", issues: parsedQuery.error.issues });
+        return;
+      }
+      const page = await store.listReportingPackagesPage(actor, parsedQuery.data);
+      res.json({ packages: page.items, total: page.total, limit: page.limit, offset: page.offset });
     } catch (err) {
       handleStudioRouteError(err, res, next);
     }
@@ -533,8 +549,13 @@ export function registerPresentationBiPackageRoutes(
     try {
       setNoStoreHeaders(res);
       const actor = getActor(req);
-      const events = await store.listOutboxEvents(actor);
-      res.json({ events, total: events.length });
+      const parsedQuery = collectionPaginationQuerySchema.safeParse(req.query);
+      if (!parsedQuery.success) {
+        res.status(400).json({ error: "Invalid pagination query", code: "VALIDATION_ERROR", issues: parsedQuery.error.issues });
+        return;
+      }
+      const page = await store.listOutboxEventsPage(actor, parsedQuery.data);
+      res.json({ events: page.items, total: page.total, limit: page.limit, offset: page.offset });
     } catch (err) {
       handleStudioRouteError(err, res, next);
     }

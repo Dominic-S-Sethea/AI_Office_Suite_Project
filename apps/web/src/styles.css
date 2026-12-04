@@ -2314,14 +2314,15 @@ textarea {
 }
 
 .presentation-slide-stage {
-  aspect-ratio: 16 / 9;
+  min-height: 380px;
   padding: 24px 28px;
   border-radius: 10px;
   border: 1px solid var(--border-strong);
   display: flex;
   flex-direction: column;
   gap: 14px;
-  overflow: auto;
+  overflow-x: auto;
+  overflow-y: visible;
   min-width: 0;
   max-width: 100%;
 }
@@ -2978,7 +2979,11 @@ textarea {
   .vertical-subheader-row,
   .vertical-subheader-btn,
   .vertical-subheader-dot,
-  .workspace-subpanel {
+  .workspace-subpanel,
+  .primary-btn,
+  .secondary-btn,
+  .template-card,
+  .bi-dept-checkbox {
     transition: none !important;
     animation: none !important;
   }

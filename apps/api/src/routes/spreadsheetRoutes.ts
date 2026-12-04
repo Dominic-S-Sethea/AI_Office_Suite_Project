@@ -41,6 +41,31 @@ export function setNoStoreHeaders(res: Response): void {
   res.setHeader("Pragma", "no-cache");
 }
 
+export const collectionPaginationQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(200).optional(),
+  offset: z.coerce.number().int().min(0).max(100_000).optional(),
+});
+
+export function paginateCollection<T>(
+  items: readonly T[],
+  options?: { limit?: number; offset?: number },
+): { items: T[]; total: number; limit: number; offset: number } {
+  const limit =
+    typeof options?.limit === "number" && Number.isFinite(options.limit)
+      ? Math.max(1, Math.min(200, Math.trunc(options.limit)))
+      : 50;
+  const offset =
+    typeof options?.offset === "number" && Number.isFinite(options.offset)
+      ? Math.max(0, Math.min(100_000, Math.trunc(options.offset)))
+      : 0;
+  return {
+    items: items.slice(offset, offset + limit),
+    total: items.length,
+    limit,
+    offset,
+  };
+}
+
 export function handleStudioRouteError(err: unknown, res: Response, next: NextFunction): void {
   if (
     err instanceof StudioStoreError ||
@@ -176,8 +201,13 @@ export function registerSpreadsheetRoutes(app: Express, deps: SpreadsheetRoutesD
     try {
       setNoStoreHeaders(res);
       const actor = getActor(req);
-      const spreadsheets = await store.listSpreadsheets(actor);
-      res.json({ spreadsheets, total: spreadsheets.length });
+      const parsedQuery = collectionPaginationQuerySchema.safeParse(req.query);
+      if (!parsedQuery.success) {
+        res.status(400).json({ error: "Invalid pagination query", code: "VALIDATION_ERROR", issues: parsedQuery.error.issues });
+        return;
+      }
+      const page = await store.listSpreadsheetsPage(actor, parsedQuery.data);
+      res.json({ spreadsheets: page.items, total: page.total, limit: page.limit, offset: page.offset });
     } catch (err) {
       handleStudioRouteError(err, res, next);
     }

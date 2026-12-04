@@ -372,9 +372,18 @@ export function registerMcpOAuthRoutes(app: Express, deps: McpOAuthRouteDeps): v
       "Set-Cookie",
       `${CSRF_COOKIE_NAME}=${csrfToken}; HttpOnly; SameSite=Lax; Path=/oauth/authorize${isHttps ? "; Secure" : ""}`,
     );
+    let formActionDirective = "form-action 'self'";
+    try {
+      const redirectOrigin = new URL(redirectUri).origin;
+      if (redirectOrigin && redirectOrigin !== "null" && /^https?:\/\/[^\s;,'"]+$/.test(redirectOrigin)) {
+        formActionDirective = `form-action 'self' ${redirectOrigin}`;
+      }
+    } catch {
+      // Keep strict 'self' fallback if redirectUri has no HTTP(S) origin
+    }
     res.setHeader(
       "Content-Security-Policy",
-      "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+      `default-src 'none'; style-src 'unsafe-inline'; ${formActionDirective}; frame-ancestors 'none'; base-uri 'none'`,
     );
     res.setHeader("Content-Type", "text/html; charset=utf-8");
     res.status(200).send(

@@ -17,7 +17,7 @@ import type {
   ExplorerPivotRow,
   ExplorerTrendForecastResult,
 } from "@ai-office-suite/shared-contracts";
-import { escapeSafeCsvCell } from "@ai-office-suite/validation";
+import { escapeSafeCsvCell, scanForUnsafeAnalyticalInput } from "@ai-office-suite/validation";
 import { computeDescriptiveStatistics } from "./precision.ts";
 
 const RESERVED_EXPLORER_KEYS = new Set(["__proto__", "constructor", "prototype", "tostring", "valueof"]);
@@ -905,6 +905,10 @@ export function planExplorerQuestion(
   profiles: readonly ExplorerColumnProfile[],
   language: "en" | "km" = "en",
 ): Pick<ExplorerAiQuestionResult, "interpretedRequest" | "explanationEn" | "explanationKm"> {
+  const safety = scanForUnsafeAnalyticalInput(question);
+  if (!safety.safe) {
+    throw new DataExplorerError(400, "UNSAFE_EXPLORER_INPUT", safety.reasons.join(" "));
+  }
   const qLower = question.toLowerCase();
   const catCols = profiles.filter((p) => p.inferredType !== "numeric");
   const numCols = profiles.filter((p) => p.inferredType === "numeric");

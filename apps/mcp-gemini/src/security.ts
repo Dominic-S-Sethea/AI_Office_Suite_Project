@@ -84,6 +84,30 @@ export function isAllowedRedirectUri(rawUri: string, extraAllowedHttpsUris: read
 const LOOPBACK_HOST_HEADER_RE = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::(\d{1,5}))?$/i;
 const LOOPBACK_REMOTE_ADDRS = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
 
+function extractHostHeaderHostname(rawHost: string): string {
+  if (!rawHost) return "";
+  if (rawHost.startsWith("[")) {
+    const closeIdx = rawHost.indexOf("]");
+    if (closeIdx <= 1) return "";
+    const suffix = rawHost.slice(closeIdx + 1);
+    if (suffix.length > 0) {
+      const portMatch = suffix.match(/^:(\d{1,5})$/);
+      if (!portMatch) return "";
+      const portNum = Number.parseInt(portMatch[1]!, 10);
+      if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65_535) return "";
+    }
+    return rawHost.slice(1, closeIdx);
+  }
+  const colonIdx = rawHost.indexOf(":");
+  if (colonIdx === -1) return rawHost;
+  if (rawHost.indexOf(":", colonIdx + 1) !== -1) return "";
+  const portRaw = rawHost.slice(colonIdx + 1);
+  if (!/^\d{1,5}$/.test(portRaw)) return "";
+  const portNum = Number.parseInt(portRaw, 10);
+  if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65_535) return "";
+  return rawHost.slice(0, colonIdx);
+}
+
 export function createHostAndOriginMiddleware(config: McpGatewayConfig) {
   const publicUrl = new URL(config.publicOrigin);
   const allowedHosts = new Set<string>([publicUrl.host.toLowerCase()]);
@@ -116,11 +140,12 @@ export function createHostAndOriginMiddleware(config: McpGatewayConfig) {
       LOOPBACK_REMOTE_ADDRS.has(remoteAddr) &&
       req.headers.origin === undefined;
 
-    const hostHostname = rawHost.split(":")[0] ?? "";
+    const hostHostname = extractHostHeaderHostname(rawHost);
     const hostOk =
       isLoopbackHealthcheck ||
       allowedHosts.has(rawHost) ||
-      (config.isLoopbackPublicOrigin && (hostHostname === "127.0.0.1" || hostHostname === "localhost"));
+      (config.isLoopbackPublicOrigin &&
+        (hostHostname === "127.0.0.1" || hostHostname === "localhost" || hostHostname === "::1"));
     if (!hostOk) {
       res.status(403).json({ error: "Untrusted Host header.", code: "UNTRUSTED_HOST" });
       return;
@@ -136,11 +161,14 @@ export function createHostAndOriginMiddleware(config: McpGatewayConfig) {
         return;
       }
       const normOrigin = parsedOrigin.origin.toLowerCase();
+      const originHostname = parsedOrigin.hostname.toLowerCase();
       const loopbackOriginAllowed =
         config.isLoopbackPublicOrigin &&
         parsedOrigin.protocol === "http:" &&
-        (parsedOrigin.hostname.toLowerCase() === "127.0.0.1" ||
-          parsedOrigin.hostname.toLowerCase() === "localhost");
+        (originHostname === "127.0.0.1" ||
+          originHostname === "localhost" ||
+          originHostname === "[::1]" ||
+          originHostname === "::1");
       if (!allowedOriginsSet.has(normOrigin) && !loopbackOriginAllowed) {
         res.status(403).json({ error: "Untrusted Origin header.", code: "UNTRUSTED_ORIGIN" });
         return;

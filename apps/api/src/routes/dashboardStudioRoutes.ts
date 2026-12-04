@@ -26,8 +26,10 @@ import {
 import { scanForUnsafeAnalyticalInput, validateChartSpecSafety } from "@ai-office-suite/validation";
 import type { StudioArtifactStore } from "../studioArtifactStore.ts";
 import {
+  collectionPaginationQuerySchema,
   handleStudioRouteError,
   isValidStudioIdParam,
+  paginateCollection,
   safeStudioDownloadFilename,
   setNoStoreHeaders,
 } from "./spreadsheetRoutes.ts";
@@ -757,8 +759,20 @@ export function registerDashboardStudioRoutes(
     try {
       setNoStoreHeaders(res);
       const actor = getActor(req);
+      const parsedQuery = collectionPaginationQuerySchema.safeParse(req.query);
+      if (!parsedQuery.success) {
+        res.status(400).json({ error: "Invalid pagination query", code: "VALIDATION_ERROR", issues: parsedQuery.error.issues });
+        return;
+      }
       const dashboards = await activeStore.listDashboards(actor);
-      res.json({ dashboards, total: dashboards.length, templates: CURATED_DASHBOARD_TEMPLATES.map((t) => ({ templateId: t.templateId, title: t.title, titleKm: t.titleKm, description: t.description, category: t.category })) });
+      const page = paginateCollection(dashboards, parsedQuery.data);
+      res.json({
+        dashboards: page.items,
+        total: page.total,
+        limit: page.limit,
+        offset: page.offset,
+        templates: CURATED_DASHBOARD_TEMPLATES.map((t) => ({ templateId: t.templateId, title: t.title, titleKm: t.titleKm, description: t.description, category: t.category })),
+      });
     } catch (err) {
       handleErr(err, res, next);
     }

@@ -34,6 +34,7 @@ import {
   type UxTelemetryStudioId,
   type UxTelemetryViewportBucket,
 } from "@ai-office-suite/shared-contracts";
+import { escapeSafeCsvCell } from "@ai-office-suite/validation";
 import type { DocumentGateway } from "../documentGateway.ts";
 import type { UiPlatformStore } from "./uiPlatformRoutes.ts";
 
@@ -47,7 +48,7 @@ const TARGET_ID_RE = /^[a-z0-9_.:/#-]{1,96}$/i;
 const SESSION_ID_RE = /^[A-Za-z0-9_-]{4,96}$/;
 
 const SENSITIVE_META_KEY_RE =
-  /(email|password|secret|token|key|auth|cookie|credential|prompt|content|body|text|value|query|search|title|phone|address|ssn|document|cell|transcript)/i;
+  /(email|password|secret|token|key|auth|cookie|credential|prompt|content|body|text|value|query|search|title|phone|address|ssn|document|cell|transcript|filename|file[_-]?name|username|user[_-]?(?:id|name|agent|email)|ip[_-]?addr(?:ess)?|(?:client|remote|source|target|request|page|current)[_-]?(?:ip|url)|(?:^|[_.:/-])(?:user|ip|url)(?:$|[_.:/-]))/i;
 const EMAIL_SCRUB_RE = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi;
 
 const EVENT_TYPE_VALUES: readonly [UxTelemetryEventType, ...UxTelemetryEventType[]] = [
@@ -965,12 +966,7 @@ export function computeUxTelemetryInsights(input: {
 // =============================================================================
 
 export function escapeCsvCell(value: unknown): string {
-  const raw = value === null || value === undefined ? "" : String(value);
-  const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
-  if (/[",\n\r]/.test(safe)) {
-    return `"${safe.replace(/"/g, '""')}"`;
-  }
-  return safe;
+  return escapeSafeCsvCell(value).cell;
 }
 
 export function formatInsightsCsv(report: UxTelemetryInsightsReport): string {

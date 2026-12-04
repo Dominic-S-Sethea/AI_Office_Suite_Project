@@ -36,8 +36,10 @@ import type { DocumentGateway } from "../documentGateway.ts";
 import type { DashboardStudioStore } from "./dashboardStudioRoutes.ts";
 import type { ConcurrencyGate } from "./documentRoutes.ts";
 import {
+  collectionPaginationQuerySchema,
   handleStudioRouteError,
   isValidStudioIdParam,
+  paginateCollection,
   safeStudioDownloadFilename,
   setNoStoreHeaders,
 } from "./spreadsheetRoutes.ts";
@@ -292,6 +294,11 @@ export function registerDataExplorerRoutes(app: Express, deps: DataExplorerRoute
         isReadExistingAuthorizedWork: true,
         ...(actor.workspaceVisibility ? { workspaceVisibility: actor.workspaceVisibility } : {}),
       });
+      const parsedQuery = collectionPaginationQuerySchema.safeParse(req.query);
+      if (!parsedQuery.success) {
+        res.status(400).json({ error: "Invalid pagination query", code: "VALIDATION_ERROR", issues: parsedQuery.error.issues });
+        return;
+      }
       ensureSeededForScope(actor);
 
       const list: ExplorerDatasetSummary[] = [];
@@ -300,7 +307,8 @@ export function registerDataExplorerRoutes(app: Express, deps: DataExplorerRoute
           list.push(toDatasetSummary(rec));
         }
       }
-      res.json({ datasets: list, total: list.length });
+      const page = paginateCollection(list, parsedQuery.data);
+      res.json({ datasets: page.items, total: page.total, limit: page.limit, offset: page.offset });
     } catch (err) {
       handleErr(err, res, next);
     }
