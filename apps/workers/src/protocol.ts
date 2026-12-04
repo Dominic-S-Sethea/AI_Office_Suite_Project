@@ -54,6 +54,10 @@ export type WorkerTaskRequest =
       document: StudioDocument;
     }
   | {
+      task: "render_presentation_pdf";
+      presentation: StudioPresentation;
+    }
+  | {
       task: "health_probe";
     };
 
@@ -63,6 +67,7 @@ export interface WorkerTaskResultMap {
   parse_pptx: { presentation: StudioPresentation; diagnostics: ImportDiagnostics };
   stage_xlsx: { staged: StagedDataset };
   render_pdf: { pdfBase64: string; pageCount: number; engine: string; warnings: string[] };
+  render_presentation_pdf: { pdfBase64: string; pageCount: number; engine: string };
   health_probe: { ok: true; pid: number; envKeys: string[] };
 }
 

@@ -1,6 +1,11 @@
 import type { Express, Request } from "express";
 import type { ActorContext } from "@ai-office-suite/shared-contracts";
-import { computeDocumentRevisionDiff } from "@ai-office-suite/document-engine";
+import {
+  buildDocumentFromTemplate,
+  computeDocumentRevisionDiff,
+  CORPORATE_DOCUMENT_TEMPLATES,
+  getDocumentTemplateSummary,
+} from "@ai-office-suite/document-engine";
 import {
   createDocumentSchema,
   importDocxRequestSchema,
@@ -9,7 +14,7 @@ import {
   restoreVersionRequestSchema,
   updateDocumentSchema,
 } from "@ai-office-suite/validation";
-import type { DocumentGateway } from "../documentGateway.ts";
+import type { CreateDocumentGatewayInput, DocumentGateway } from "../documentGateway.ts";
 
 const MAX_PG_INT32 = 2_147_483_647;
 const MAX_DOCX_IMPORT_BYTES = 10 * 1024 * 1024;
@@ -68,6 +73,15 @@ export function registerDocumentRoutes(app: Express, deps: DocumentRoutesDeps): 
     }
   });
 
+  app.get("/api/documents/templates", (req, res, next) => {
+    try {
+      getActor(req);
+      res.json({ templates: CORPORATE_DOCUMENT_TEMPLATES });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   app.post("/api/documents", async (req, res, next) => {
     try {
       const actor = getActor(req);
@@ -76,7 +90,44 @@ export function registerDocumentRoutes(app: Express, deps: DocumentRoutesDeps): 
         res.status(400).json({ error: "Invalid document payload", code: "VALIDATION_ERROR", issues: parsed.error.issues });
         return;
       }
-      const created = await gateway.createDocument(actor, parsed.data);
+      const rawBody = (req.body && typeof req.body === "object" ? req.body : {}) as Record<string, unknown>;
+      const explicitLanguage = typeof rawBody.language === "string" ? parsed.data.language : undefined;
+
+      let gatewayInput: CreateDocumentGatewayInput = {
+        title: parsed.data.title ?? "Untitled Document",
+        language: parsed.data.language,
+        ...(parsed.data.layout ? { layout: parsed.data.layout } : {}),
+        ...(parsed.data.blocks ? { blocks: parsed.data.blocks } : {}),
+      };
+
+      if (parsed.data.templateId) {
+        if (!getDocumentTemplateSummary(parsed.data.templateId)) {
+          res.status(400).json({
+            error: `Unknown document template '${parsed.data.templateId}'.`,
+            code: "UNKNOWN_TEMPLATE_ID",
+          });
+          return;
+        }
+        const templated = buildDocumentFromTemplate(parsed.data.templateId, {
+          tenantId: actor.tenantId,
+          workspaceId: actor.workspaceId,
+          ...(parsed.data.title ? { title: parsed.data.title } : {}),
+          ...(explicitLanguage ? { language: explicitLanguage } : {}),
+          ...(parsed.data.layout ? { layout: parsed.data.layout } : {}),
+          createdBy: actor.userId,
+        });
+        gatewayInput = {
+          title: templated.title,
+          language: templated.language,
+          layout: templated.layout,
+          blocks:
+            parsed.data.blocks && parsed.data.blocks.length > 0
+              ? parsed.data.blocks
+              : templated.blocks,
+        };
+      }
+
+      const created = await gateway.createDocument(actor, gatewayInput);
       res.status(201).json({ document: created });
     } catch (err) {
       next(err);

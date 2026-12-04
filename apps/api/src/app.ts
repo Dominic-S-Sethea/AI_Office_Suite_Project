@@ -7,7 +7,9 @@ import { PLANNED_FUTURE_STUDIOS } from "@ai-office-suite/shared-contracts";
 import { AuthorizationError, isWorkspaceRole } from "@ai-office-suite/authorization";
 import {
   DatabaseConflictError,
+  GovernanceError,
   PostgreSqlDocumentRepository,
+  UiPlatformRepository,
   verifyDatabaseRlsReadiness,
   verifyPaRlsReadiness,
   type DatabaseReadinessReport,
@@ -23,12 +25,26 @@ import {
   type DocumentStorageAdapter,
 } from "@ai-office-suite/storage";
 import { InMemoryAuditStore, LocalJsonlAuditStore, redactAuditString, type AuditStore } from "@ai-office-suite/audit";
+import { AnalyticsError, DataExplorerError } from "@ai-office-suite/analytics-engine";
+import { SpreadsheetAiError, WorkbookInteroperabilityError } from "@ai-office-suite/calculation-engine";
 import { DocumentEngineError } from "@ai-office-suite/document-engine";
 import { DataPrepError } from "@ai-office-suite/data-processing";
 import { DocxImportError, PdfExportError } from "@ai-office-suite/file-conversion";
+import {
+  IntegrationError,
+  IntegrationPersistenceError,
+  WorkflowPlannerError,
+} from "@ai-office-suite/integration-engine";
+import { ChartAdapterError, IntelligenceEngineError } from "@ai-office-suite/intelligence-engine";
+import { PptxImportError, PresentationEngineError } from "@ai-office-suite/presentation-engine";
 import { SpeechProviderError } from "@ai-office-suite/speech-engine";
 import { DocumentService } from "@ai-office-suite/documents-module";
-import { AiDocumentExecutor, AiPlanningError } from "@ai-office-suite/ai-module";
+import {
+  AiDocumentExecutor,
+  AiPlanningError,
+  EmbeddedMcpError,
+  type EmbeddedMcpStudioBackend,
+} from "@ai-office-suite/ai-module";
 import { IsolatedParserWorkerClient, WorkerIsolationError } from "@ai-office-suite/workers";
 import {
   createPostgresBackedRateLimiter,
@@ -39,10 +55,37 @@ import {
 } from "./rateLimit.ts";
 import { createApiObservability } from "./observability.ts";
 import { LocalDocumentGateway, PgDocumentGateway, type DocumentGateway } from "./documentGateway.ts";
+import { createStudioArtifactStore, StudioStoreError, type StudioArtifactStore } from "./studioArtifactStore.ts";
 import { registerAuthAndMetricsRoutes } from "./routes/authRoutes.ts";
 import { registerDocumentRoutes, type ConcurrencyGate } from "./routes/documentRoutes.ts";
 import { registerAiAndSpeechRoutes } from "./routes/aiAndSpeechRoutes.ts";
 import { registerDataPrepRoutes } from "./routes/dataPrepRoutes.ts";
+import { registerEmbeddedMcpRoutes } from "./routes/embeddedMcpRoutes.ts";
+import { registerGovernanceRoutes } from "./routes/governanceRoutes.ts";
+import {
+  createAnalyticsIntegrationStore,
+  registerAnalyticsAndIntegrationRoutes,
+  type AnalyticsIntegrationStore,
+} from "./routes/analyticsAndIntegrationRoutes.ts";
+import { registerSpreadsheetRoutes } from "./routes/spreadsheetRoutes.ts";
+import { registerDataExplorerRoutes } from "./routes/dataExplorerRoutes.ts";
+import { registerPresentationBiPackageRoutes } from "./routes/presentationBiPackageRoutes.ts";
+import {
+  createDashboardStudioStore,
+  DashboardStudioError,
+  registerDashboardStudioRoutes,
+  type DashboardStudioStore,
+} from "./routes/dashboardStudioRoutes.ts";
+import {
+  createInMemoryUiPlatformStore,
+  registerUiPlatformRoutes,
+  UiPlatformError,
+} from "./routes/uiPlatformRoutes.ts";
+import {
+  createInMemoryUxTelemetryStore,
+  registerUxTelemetryRoutes,
+  UxTelemetryError,
+} from "./routes/uxTelemetryRoutes.ts";
 
 export interface CreateApiAppOptions {
   storageDir?: string;
@@ -102,6 +145,281 @@ function resolvePrototypeActor(req: Request): ActorContext {
   return { tenantId, workspaceId, userId, role };
 }
 
+function buildEmbeddedStudioBackend(deps: {
+  gateway: DocumentGateway;
+  studioStore: StudioArtifactStore;
+  analyticsStore: AnalyticsIntegrationStore;
+  dashboardStore: DashboardStudioStore;
+}): Omit<EmbeddedMcpStudioBackend, "documents"> {
+  const { gateway, studioStore, analyticsStore, dashboardStore } = deps;
+  return {
+    async listSpreadsheets(actor, query) {
+      const all = await studioStore.listSpreadsheets(actor);
+      const qLower = query.q?.trim().toLowerCase();
+      const filtered = qLower
+        ? all.filter(
+            (s) =>
+              s.title.toLowerCase().includes(qLower) ||
+              s.workbookId.toLowerCase().includes(qLower),
+          )
+        : all;
+      const offset = query.offset ?? 0;
+      const limit = query.limit ?? 20;
+      return {
+        spreadsheets: filtered.slice(offset, offset + limit).map((s) => ({
+          workbookId: s.workbookId,
+          title: s.title,
+          revision: s.revision,
+          sheetCount: s.sheetCount,
+          updatedAt: s.updatedAt,
+        })),
+        total: filtered.length,
+      };
+    },
+    async getSpreadsheetSummary(actor, workbookId) {
+      try {
+        const wb = await studioStore.getSpreadsheet(actor, workbookId);
+        return {
+          workbookId: wb.workbookId,
+          title: wb.title,
+          revision: wb.revision,
+          sheetCount: wb.sheets.length,
+          sheets: wb.sheets.map((s) => {
+            const cells = Object.values(s.cells);
+            const currencies = Array.from(
+              new Set(
+                cells
+                  .map((c) => c.currency)
+                  .filter((c): c is "USD" | "KHR" => Boolean(c && c !== "NONE")),
+              ),
+            );
+            const formulaCount = cells.filter(
+              (c) => typeof c.formula === "string" && c.formula.startsWith("="),
+            ).length;
+            const errorCount = cells.filter(
+              (c) =>
+                Boolean(
+                  c.evaluatedValue &&
+                    typeof c.evaluatedValue === "object" &&
+                    "error" in c.evaluatedValue,
+                ),
+            ).length;
+            return {
+              sheetId: s.sheetId,
+              name: s.name,
+              cellCount: cells.length,
+              formulaCount,
+              errorCount,
+              currencies,
+            };
+          }),
+          unsupportedFeatures: wb.unsupportedFeatures,
+        };
+      } catch (err) {
+        if (err instanceof StudioStoreError && err.statusCode === 404) {
+          return null;
+        }
+        throw err;
+      }
+    },
+    async planSpreadsheetEdit(actor, input) {
+      const proposal = await studioStore.planSpreadsheetAi(actor, input.workbookId, {
+        sheetName: input.sheetName,
+        targetRange: input.targetRange,
+        command: input.command,
+        inputLanguage: input.inputLanguage ?? "en",
+        source: "typed_ai",
+      });
+      return { ...proposal };
+    },
+    async listCertifiedMetrics(actor, query) {
+      const certified = analyticsStore.listCertifiedMetrics(actor, { includeAllVersions: false });
+      const merged = new Map<
+        string,
+        {
+          metricId: string;
+          metricVersion: string | number;
+          displayLabel: string;
+          approvalStatus: "draft" | "reviewed" | "certified" | "published_snapshot";
+          unit: string;
+          currency?: string;
+          reportingPeriod?: string;
+          cachedFormattedValue?: string;
+          sourceArtifactId?: string;
+          source?: string;
+        }
+      >();
+      for (const m of certified) {
+        const key = `${m.metricId}@${m.metricVersion}:${m.reportingPeriod}`;
+        merged.set(key, {
+          metricId: m.metricId,
+          metricVersion: m.metricVersion,
+          displayLabel: m.displayNameEn,
+          approvalStatus: m.approvalStatus,
+          unit: m.unit,
+          currency: m.currency,
+          reportingPeriod: m.reportingPeriod,
+          cachedFormattedValue: m.displayValue,
+          source: "analytics_store",
+        });
+      }
+      const docPage = await gateway.listDocuments(actor, { limit: 50, offset: 0 });
+      for (const doc of docPage.documents) {
+        for (const blk of doc.blocks) {
+          if (blk.type !== "linked_metric_placeholder") continue;
+          const m = blk.metric;
+          const key = `${m.metricId}@${m.metricVersion}:${m.reportingPeriod}`;
+          if (!merged.has(key)) {
+            merged.set(key, {
+              metricId: m.metricId,
+              metricVersion: m.metricVersion,
+              displayLabel: m.displayLabel,
+              approvalStatus: m.approvalStatus,
+              unit: m.unit,
+              ...(m.currency ? { currency: m.currency } : {}),
+              reportingPeriod: m.reportingPeriod,
+              cachedFormattedValue: m.cachedFormattedValue,
+              sourceArtifactId: m.sourceArtifactId ?? doc.documentId,
+              source: "document_linked_metrics",
+            });
+          }
+        }
+      }
+      const qLower = query.q?.trim().toLowerCase();
+      const filtered = Array.from(merged.values()).filter((item) => {
+        if (query.approvalStatus && item.approvalStatus !== query.approvalStatus) return false;
+        if (
+          qLower &&
+          !item.metricId.toLowerCase().includes(qLower) &&
+          !item.displayLabel.toLowerCase().includes(qLower)
+        ) {
+          return false;
+        }
+        return true;
+      });
+      const limit = query.limit ?? 20;
+      return {
+        metrics: filtered.slice(0, limit),
+        total: filtered.length,
+      };
+    },
+    async listPresentations(actor, query) {
+      const all = await studioStore.listPresentations(actor);
+      const qLower = query.q?.trim().toLowerCase();
+      const filtered = qLower
+        ? all.filter(
+            (p) =>
+              p.title.toLowerCase().includes(qLower) ||
+              p.presentationId.toLowerCase().includes(qLower),
+          )
+        : all;
+      const limit = query.limit ?? 20;
+      return {
+        presentations: filtered.slice(0, limit).map((p) => ({
+          presentationId: p.presentationId,
+          title: p.title,
+          slideCount: p.slideCount,
+          revision: p.revision,
+          updatedAt: p.updatedAt,
+        })),
+        total: filtered.length,
+      };
+    },
+    async listBiReports(actor, query) {
+      const all = await studioStore.listBiReports(actor);
+      const qLower = query.q?.trim().toLowerCase();
+      const filtered = qLower
+        ? all.filter(
+            (r) =>
+              r.title.toLowerCase().includes(qLower) ||
+              r.reportId.toLowerCase().includes(qLower),
+          )
+        : all;
+      const limit = query.limit ?? 20;
+      return {
+        reports: filtered.slice(0, limit).map((r) => ({
+          reportId: r.reportId,
+          title: r.title,
+          datasetId: r.datasetManifestId,
+          chartCount: r.visualCount,
+          updatedAt: r.lastComputedAt,
+        })),
+        total: filtered.length,
+      };
+    },
+    async listReportingPackages(actor, query) {
+      const all = await studioStore.listReportingPackages(actor);
+      const qLower = query.q?.trim().toLowerCase();
+      const filtered = all.filter((pkg) => {
+        if (query.lifecycleStatus && pkg.lifecycleStatus !== query.lifecycleStatus) return false;
+        if (
+          qLower &&
+          !pkg.title.toLowerCase().includes(qLower) &&
+          !pkg.packageId.toLowerCase().includes(qLower)
+        ) {
+          return false;
+        }
+        return true;
+      });
+      const limit = query.limit ?? 20;
+      return {
+        packages: filtered.slice(0, limit).map((pkg) => ({
+          packageId: pkg.packageId,
+          packageVersion: pkg.packageVersion,
+          title: pkg.title,
+          lifecycleStatus: pkg.lifecycleStatus,
+          allValidationsPassed: pkg.allValidationsPassed,
+          ...(pkg.publishedAt ? { publishedAt: pkg.publishedAt } : {}),
+        })),
+        total: filtered.length,
+      };
+    },
+    async listDashboards(actor, query) {
+      const all = await dashboardStore.listDashboards(actor);
+      const qLower = query.q?.trim().toLowerCase();
+      const filtered = qLower
+        ? all.filter(
+            (d) =>
+              d.title.toLowerCase().includes(qLower) ||
+              (d.titleKm && d.titleKm.toLowerCase().includes(qLower)) ||
+              d.dashboardId.toLowerCase().includes(qLower),
+          )
+        : all;
+      const limit = query.limit ?? 20;
+      return {
+        dashboards: filtered.slice(0, limit).map((d) => ({
+          dashboardId: d.dashboardId,
+          title: d.title,
+          ...(d.titleKm ? { titleKm: d.titleKm } : {}),
+          revision: d.revision,
+          tileCount: d.tileCount,
+          updatedAt: d.updatedAt,
+        })),
+        total: filtered.length,
+      };
+    },
+    async planDashboardGeneration(actor, input) {
+      let targetId = input.dashboardId?.trim();
+      if (!targetId) {
+        const existing = await dashboardStore.listDashboards(actor);
+        targetId = existing[0]?.dashboardId;
+      }
+      if (!targetId) {
+        throw new DashboardStudioError(
+          404,
+          "DASHBOARD_NOT_FOUND",
+          "No interactive dashboard exists in this workspace yet.",
+        );
+      }
+      const proposal = await dashboardStore.planAiDashboard(actor, targetId, {
+        prompt: input.prompt,
+        inputLanguage: input.inputLanguage,
+      });
+      return { ...proposal };
+    },
+  };
+}
+
 export function createApiApp(options: CreateApiAppOptions = {}): Express {
   const authMode = options.authMode ?? "provisional-local";
   if (authMode === "jwt-pg" && !options.db) {
@@ -136,6 +454,22 @@ export function createApiApp(options: CreateApiAppOptions = {}): Express {
   const gateway: DocumentGateway = options.db
     ? new PgDocumentGateway(new PostgreSqlDocumentRepository(options.db), { parserWorker })
     : new LocalDocumentGateway(documents, aiExecutor, audit, { storage, parserWorker });
+
+  const analyticsStore = createAnalyticsIntegrationStore();
+  const studioStore = createStudioArtifactStore({
+    db: useJwtPg ? options.db : undefined,
+    audit,
+    parserWorker,
+  });
+  const dashboardStore = createDashboardStudioStore({ audit, studioStore });
+  const uiPlatformStore = useJwtPg ? undefined : createInMemoryUiPlatformStore();
+  const uxTelemetryStore = useJwtPg ? undefined : createInMemoryUxTelemetryStore();
+  const studioBackend = buildEmbeddedStudioBackend({
+    gateway,
+    studioStore,
+    analyticsStore,
+    dashboardStore,
+  });
 
   const rawCorsOrigin = process.env.CORS_ORIGIN?.trim();
   const defaultOrigins =
@@ -288,25 +622,41 @@ export function createApiApp(options: CreateApiAppOptions = {}): Express {
 
   // Route-specific JSON body size limits (H14 — no blanket 25mb parser on auth/read endpoints)
   const authJsonParser = express.json({ limit: "16kb" });
+  const telemetryJsonParser = express.json({ limit: "64kb" });
   const largeUploadJsonParser = express.json({ limit: "16mb" });
   const dataPrepJsonParser = express.json({ limit: "6mb" });
+  const explorerUploadJsonParser = express.json({ limit: "8mb" });
   const defaultJsonParser = express.json({ limit: "2mb" });
 
   app.use("/api/auth", authJsonParser);
+  app.use("/api/v1/telemetry", telemetryJsonParser);
   app.use("/api/documents/import/docx", largeUploadJsonParser);
   app.use("/api/speech/transcribe", largeUploadJsonParser);
+  app.use("/api/analytics/explorer/datasets/upload", explorerUploadJsonParser);
   app.use("/api/data-prep", dataPrepJsonParser);
+  app.use("/api/analytics", dataPrepJsonParser);
   app.use(defaultJsonParser);
 
+  const noStorePrefixes = [
+    "/api/auth",
+    "/api/documents",
+    "/api/speech",
+    "/api/data-prep",
+    "/api/metrics",
+    "/api/ai",
+    "/api/admin",
+    "/api/analytics",
+    "/api/integration",
+    "/api/spreadsheets",
+    "/api/presentations",
+    "/api/bi",
+    "/api/workflow",
+    "/api/ui-layout",
+    "/api/v1",
+  ];
   app.use((req, res, next) => {
     res.setHeader("X-Auth-Mode", useJwtPg ? "jwt-postgresql-rls" : "provisional-local-prototype");
-    if (
-      req.path.startsWith("/api/auth") ||
-      req.path.startsWith("/api/documents") ||
-      req.path.startsWith("/api/speech") ||
-      req.path.startsWith("/api/data-prep") ||
-      req.path.startsWith("/api/metrics")
-    ) {
+    if (noStorePrefixes.some((prefix) => req.path.startsWith(prefix))) {
       res.setHeader("Cache-Control", "no-store, max-age=0");
       res.setHeader("Pragma", "no-cache");
     }
@@ -439,6 +789,55 @@ export function createApiApp(options: CreateApiAppOptions = {}): Express {
   registerDocumentRoutes(app, { gateway, getActor, pdfExportGate });
   registerAiAndSpeechRoutes(app, { gateway, getActor });
   registerDataPrepRoutes(app, { gateway, getActor, dataPrepGate });
+  registerEmbeddedMcpRoutes(app, {
+    gateway,
+    getActor,
+    db: useJwtPg ? options.db : undefined,
+    studioBackend,
+  });
+  registerGovernanceRoutes(app, {
+    gateway,
+    getActor,
+    db: useJwtPg ? options.db : undefined,
+    authMode,
+  });
+  registerAnalyticsAndIntegrationRoutes(app, {
+    gateway,
+    getActor,
+    store: analyticsStore,
+  });
+  registerSpreadsheetRoutes(app, { store: studioStore, getActor });
+  registerPresentationBiPackageRoutes(app, {
+    store: studioStore,
+    getActor,
+    pdfExportGate,
+  });
+  registerDashboardStudioRoutes(app, {
+    store: dashboardStore,
+    studioStore,
+    getActor,
+  });
+  registerDataExplorerRoutes(app, {
+    gateway,
+    getActor,
+    dashboardStore,
+    dataPrepGate,
+    parserWorker,
+  });
+  registerUiPlatformRoutes(app, {
+    gateway,
+    getActor,
+    db: useJwtPg ? options.db : undefined,
+    ...(uiPlatformStore ? { store: uiPlatformStore } : {}),
+  });
+  registerUxTelemetryRoutes(app, {
+    gateway,
+    getActor,
+    db: useJwtPg ? options.db : undefined,
+    ...(uxTelemetryStore ? { store: uxTelemetryStore } : {}),
+    uiPlatformStore:
+      uiPlatformStore ?? (useJwtPg && options.db ? new UiPlatformRepository(options.db) : undefined),
+  });
 
   app.use((req: Request, res: Response) => {
     const requestId = (req as Request & { requestId?: string }).requestId;
@@ -455,6 +854,7 @@ export function createApiApp(options: CreateApiAppOptions = {}): Express {
       err instanceof AuthenticationError ||
       err instanceof AuthorizationError ||
       err instanceof DatabaseConflictError ||
+      err instanceof GovernanceError ||
       err instanceof StorageAdapterError ||
       err instanceof PrivateObjectStorageError ||
       err instanceof DocumentEngineError ||
@@ -463,6 +863,22 @@ export function createApiApp(options: CreateApiAppOptions = {}): Express {
       err instanceof PdfExportError ||
       err instanceof SpeechProviderError ||
       err instanceof AiPlanningError ||
+      err instanceof EmbeddedMcpError ||
+      err instanceof AnalyticsError ||
+      err instanceof DataExplorerError ||
+      err instanceof SpreadsheetAiError ||
+      err instanceof WorkbookInteroperabilityError ||
+      err instanceof PresentationEngineError ||
+      err instanceof PptxImportError ||
+      err instanceof IntelligenceEngineError ||
+      err instanceof ChartAdapterError ||
+      err instanceof IntegrationError ||
+      err instanceof IntegrationPersistenceError ||
+      err instanceof WorkflowPlannerError ||
+      err instanceof StudioStoreError ||
+      err instanceof DashboardStudioError ||
+      err instanceof UiPlatformError ||
+      err instanceof UxTelemetryError ||
       err instanceof WorkerIsolationError
     ) {
       res.status(err.statusCode).json({

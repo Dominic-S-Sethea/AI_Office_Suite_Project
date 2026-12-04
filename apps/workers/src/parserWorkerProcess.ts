@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { importWorkbookFromXlsxBuffer } from "@ai-office-suite/calculation-engine";
 import { stageXlsxSource } from "@ai-office-suite/data-processing";
 import { exportToPdfBuffer, importFromDocxBuffer } from "@ai-office-suite/file-conversion";
-import { importFromPptxBuffer } from "@ai-office-suite/presentation-engine";
+import { exportPresentationPdf, importFromPptxBuffer } from "@ai-office-suite/presentation-engine";
 import {
   MAX_WORKER_IPC_BYTES,
   WorkerIsolationError,
@@ -134,6 +134,17 @@ export async function dispatchWorkerTask(req: WorkerTaskRequest): Promise<Worker
             pageCount: rendered.pageCount,
             engine: rendered.engine,
             warnings: rendered.warnings,
+          },
+        };
+      }
+      case "render_presentation_pdf": {
+        const rendered = await exportPresentationPdf(req.presentation);
+        return {
+          ok: true,
+          result: {
+            pdfBase64: rendered.pdfBuffer.toString("base64"),
+            pageCount: rendered.pageCount,
+            engine: rendered.engine,
           },
         };
       }

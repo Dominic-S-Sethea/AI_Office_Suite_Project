@@ -22,6 +22,22 @@ import { loginRequestSchema } from "@ai-office-suite/validation";
 import type { ApiObservabilityHandle } from "../observability.ts";
 import type { RateLimitStoreMode, SlidingWindowRateLimiter } from "../rateLimit.ts";
 
+const PROTECTED_API_PREFIXES = [
+  "/api/documents",
+  "/api/speech",
+  "/api/data-prep",
+  "/api/ai",
+  "/api/admin",
+  "/api/analytics",
+  "/api/integration",
+  "/api/spreadsheets",
+  "/api/presentations",
+  "/api/bi",
+  "/api/workflow",
+  "/api/ui-layout",
+  "/api/v1",
+] as const;
+
 export interface AuthRoutesDeps {
   useJwtPg: boolean;
   authMode: "provisional-local" | "jwt-pg";
@@ -203,22 +219,22 @@ export function registerAuthAndMetricsRoutes(app: Express, deps: AuthRoutesDeps)
       }
     });
 
-    // Enforce JWT + PostgreSQL RLS live membership check on all document, speech & data-prep routes
-    app.use("/api/documents", jwtMiddleware);
-    app.use("/api/speech", jwtMiddleware);
-    app.use("/api/data-prep", jwtMiddleware);
+    // Enforce JWT + PostgreSQL RLS live membership check on all protected API route prefixes
+    for (const prefix of PROTECTED_API_PREFIXES) {
+      app.use(prefix, jwtMiddleware);
+    }
     if (rateLimitEnabled) {
-      app.use("/api/documents", apiLimiter.middleware);
-      app.use("/api/speech", apiLimiter.middleware);
-      app.use("/api/data-prep", apiLimiter.middleware);
+      for (const prefix of PROTECTED_API_PREFIXES) {
+        app.use(prefix, apiLimiter.middleware);
+      }
     }
     return;
   }
 
   if (rateLimitEnabled) {
-    app.use("/api/documents", apiLimiter.middleware);
-    app.use("/api/speech", apiLimiter.middleware);
-    app.use("/api/data-prep", apiLimiter.middleware);
+    for (const prefix of PROTECTED_API_PREFIXES) {
+      app.use(prefix, apiLimiter.middleware);
+    }
   }
   app.get("/api/metrics", (req, res, next) => {
     try {

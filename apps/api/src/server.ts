@@ -2,11 +2,15 @@ import type { Server } from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  initializeMcpOAuthSchema,
   initializePaGovernanceSchema,
   initializePostgreSqlSchema,
+  initializeUiPlatformSchema,
+  initializeUxTelemetrySchema,
   NodePgDatabaseAdapter,
   type PgDatabaseAdapter,
 } from "@ai-office-suite/database";
+import { initializeIntegrationSchema } from "@ai-office-suite/integration-engine/pg-persistence";
 import { getJwtSecret } from "@ai-office-suite/identity";
 import { redactAuditString } from "@ai-office-suite/audit";
 import { createApiApp } from "./app.ts";
@@ -107,7 +111,11 @@ async function startServer(): Promise<void> {
 
     if (config.autoMigrateOnStart) {
       await initializePostgreSqlSchema(db);
+      await initializeIntegrationSchema(db);
       await initializePaGovernanceSchema(db);
+      await initializeMcpOAuthSchema(db);
+      await initializeUiPlatformSchema(db);
+      await initializeUxTelemetrySchema(db);
     }
   }
 

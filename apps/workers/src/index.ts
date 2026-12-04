@@ -358,6 +358,20 @@ export class IsolatedParserWorkerClient {
       warnings: res.warnings,
     };
   }
+
+  async renderPresentationPdf(
+    presentation: StudioPresentation,
+  ): Promise<{ pdfBuffer: Buffer; pageCount: number; engine: string }> {
+    const res = await this.executeTask({
+      task: "render_presentation_pdf",
+      presentation,
+    });
+    return {
+      pdfBuffer: Buffer.from(res.pdfBase64, "base64"),
+      pageCount: res.pageCount,
+      engine: res.engine,
+    };
+  }
 }
 
 export { importWorkbookFromXlsxBuffer };
