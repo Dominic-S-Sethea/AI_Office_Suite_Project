@@ -127,6 +127,7 @@ CREATE TABLE IF NOT EXISTS xi_outbox_events (
 );
 
 ALTER TABLE xi_artifact_revisions ADD COLUMN IF NOT EXISTS workspace_id UUID NULL;
+ALTER TABLE xi_artifact_revisions ADD COLUMN IF NOT EXISTS payload_json JSONB;
 ALTER TABLE xi_package_approvals ADD COLUMN IF NOT EXISTS workspace_id UUID NULL;
 ALTER TABLE xi_outbox_events ADD COLUMN IF NOT EXISTS workspace_id UUID NULL;
 
@@ -313,11 +314,22 @@ export async function initializeIntegrationSchema(
       );
     `);
     if (!options.force) {
-      const existing = await tx.query<{ version: string; xi_present: boolean }>(
-        "SELECT version, (to_regclass('public.xi_artifacts') IS NOT NULL) AS xi_present FROM schema_migrations WHERE version = $1",
+      const existing = await tx.query<{
+        version: string;
+        xi_present: boolean;
+        payload_col_present: boolean;
+      }>(
+        `SELECT version,
+                (to_regclass('public.xi_artifacts') IS NOT NULL) AS xi_present,
+                EXISTS (
+                  SELECT 1 FROM information_schema.columns
+                  WHERE table_schema = 'public' AND table_name = 'xi_artifact_revisions' AND column_name = 'payload_json'
+                ) AS payload_col_present
+         FROM schema_migrations
+         WHERE version = $1`,
         [XI_SCHEMA_VERSION],
       );
-      if (existing.rows.length > 0 && existing.rows[0]?.xi_present) {
+      if (existing.rows.length > 0 && existing.rows[0]?.xi_present && existing.rows[0]?.payload_col_present) {
         return { applied: false, version: XI_SCHEMA_VERSION };
       }
     }
@@ -373,6 +385,7 @@ export async function persistRevisionRow(
   tenantId: string,
   rev: ArtifactRevisionReference,
   workspaceId?: string,
+  payloadJson?: unknown,
 ): Promise<void> {
   await withTenantTransaction(
     db,
@@ -380,8 +393,8 @@ export async function persistRevisionRow(
     async (tx) => {
       await tx.query(
         `INSERT INTO xi_artifact_revisions
-          (tenant_id, workspace_id, artifact_id, revision, kind, content_sha256, restored_from_revision, created_by, created_at)
-         VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8::uuid, $9::timestamptz)
+          (tenant_id, workspace_id, artifact_id, revision, kind, content_sha256, restored_from_revision, created_by, created_at, payload_json)
+         VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8::uuid, $9::timestamptz, $10::jsonb)
          ON CONFLICT (tenant_id, artifact_id, revision) DO NOTHING`,
         [
           tenantId,
@@ -393,6 +406,7 @@ export async function persistRevisionRow(
           rev.restoredFromRevision ?? null,
           rev.createdBy,
           rev.createdAt,
+          payloadJson !== undefined ? JSON.stringify(payloadJson) : null,
         ],
       );
     },

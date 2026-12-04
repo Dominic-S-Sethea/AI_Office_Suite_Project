@@ -1,12 +1,16 @@
 import { createHash } from "node:crypto";
 import { chmodSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   createPgPoolConfigFromEnv,
   exportLogicalBackupSnapshot,
   exportPaExtendedLogicalBackup,
+  initializeMcpOAuthSchema,
   initializePaGovernanceSchema,
   initializePostgreSqlSchema,
+  initializeUiPlatformSchema,
+  initializeUxTelemetrySchema,
   NodePgDatabaseAdapter,
   PA_RLS_TABLES,
   provisionAppRuntimeLoginRole,
@@ -18,7 +22,7 @@ import {
 import { initializeIntegrationSchema } from "../engines/integration/src/pgPersistence.ts";
 import { hashPassword } from "../platform/identity/src/authService.ts";
 
-const ALL_TENANT_RLS_TABLES = [
+export const ALL_TENANT_RLS_TABLES = [
   "organizations",
   "memberships",
   "workspaces",
@@ -56,10 +60,13 @@ function requireDatabaseUrl() {
   return url;
 }
 
-async function cmdMigrate(db) {
+export async function cmdMigrate(db) {
   await initializePostgreSqlSchema(db);
   await initializeIntegrationSchema(db);
   await initializePaGovernanceSchema(db);
+  await initializeMcpOAuthSchema(db);
+  await initializeUiPlatformSchema(db);
+  await initializeUxTelemetrySchema(db);
   let provisionedRole = null;
   const appRole = process.env.POSTGRES_APP_USER?.trim();
   const appPw = process.env.POSTGRES_APP_PASSWORD?.trim();
@@ -71,14 +78,21 @@ async function cmdMigrate(db) {
     JSON.stringify({
       ok: true,
       command: "migrate",
-      schemas: ["core-d2", "integration-xi00", "platform-admin-pa00"],
+      schemas: [
+        "core-d2",
+        "integration-xi00",
+        "platform-admin-pa00",
+        "mcp-oauth-v1",
+        "ui-platform-v1",
+        "ux-telemetry-v1",
+      ],
       ...(provisionedRole ? { provisionedAppRole: provisionedRole } : {}),
       timestamp: new Date().toISOString(),
     }),
   );
 }
 
-async function cmdProvisionAppRole(db) {
+export async function cmdProvisionAppRole(db) {
   const roleName = process.env.POSTGRES_APP_USER?.trim() || "aios_app";
   const password = process.env.POSTGRES_APP_PASSWORD?.trim();
   if (!password) {
@@ -96,7 +110,7 @@ async function cmdProvisionAppRole(db) {
   );
 }
 
-async function cmdVerifyRls(db) {
+export async function cmdVerifyRls(db) {
   const readiness = await verifyDatabaseRlsReadiness(db);
   const paReadiness = await verifyPaRlsReadiness(db);
   const failures = [];
@@ -157,7 +171,7 @@ async function cmdVerifyRls(db) {
   if (failures.length > 0) process.exit(1);
 }
 
-async function cmdBackup(db, outPath) {
+export async function cmdBackup(db, outPath) {
   if (!outPath) {
     console.error("Usage: node scripts/db-cli.mjs backup <output.json>");
     process.exit(1);
@@ -197,7 +211,7 @@ async function cmdBackup(db, outPath) {
   );
 }
 
-async function cmdRestore(db, inPath) {
+export async function cmdRestore(db, inPath) {
   if (!inPath) {
     console.error("Usage: node scripts/db-cli.mjs restore <input.json>");
     process.exit(1);
@@ -222,7 +236,7 @@ async function cmdRestore(db, inPath) {
   );
 }
 
-async function cmdSeedDev(db) {
+export async function cmdSeedDev(db) {
   if (process.env.NODE_ENV === "production") {
     console.error("REFUSED: seed-dev cannot execute when NODE_ENV=production.");
     process.exit(1);
@@ -276,23 +290,39 @@ async function cmdSeedDev(db) {
   );
 }
 
-const [command, arg1] = process.argv.slice(2);
-if (
-  !command ||
-  !["migrate", "verify-rls", "provision-app-role", "backup", "restore", "seed-dev"].includes(command)
-) {
-  console.error("Usage: node scripts/db-cli.mjs <migrate|verify-rls|provision-app-role|backup|restore|seed-dev> [file]");
-  process.exit(1);
+export async function runCli(argv = process.argv.slice(2)) {
+  const [command, arg1] = argv;
+  if (
+    !command ||
+    !["migrate", "verify-rls", "provision-app-role", "backup", "restore", "seed-dev"].includes(command)
+  ) {
+    console.error("Usage: node scripts/db-cli.mjs <migrate|verify-rls|provision-app-role|backup|restore|seed-dev> [file]");
+    process.exit(1);
+  }
+
+  const db = new NodePgDatabaseAdapter(requireDatabaseUrl(), createPgPoolConfigFromEnv(process.env));
+  try {
+    if (command === "migrate") await cmdMigrate(db);
+    else if (command === "verify-rls") await cmdVerifyRls(db);
+    else if (command === "provision-app-role") await cmdProvisionAppRole(db);
+    else if (command === "backup") await cmdBackup(db, arg1);
+    else if (command === "restore") await cmdRestore(db, arg1);
+    else if (command === "seed-dev") await cmdSeedDev(db);
+  } finally {
+    await db.close();
+  }
 }
 
-const db = new NodePgDatabaseAdapter(requireDatabaseUrl(), createPgPoolConfigFromEnv(process.env));
-try {
-  if (command === "migrate") await cmdMigrate(db);
-  else if (command === "verify-rls") await cmdVerifyRls(db);
-  else if (command === "provision-app-role") await cmdProvisionAppRole(db);
-  else if (command === "backup") await cmdBackup(db, arg1);
-  else if (command === "restore") await cmdRestore(db, arg1);
-  else if (command === "seed-dev") await cmdSeedDev(db);
-} finally {
-  await db.close();
+function isEntrypointModule() {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  const resolvedEntry = path.resolve(entry);
+  const currentFile = fileURLToPath(import.meta.url);
+  return process.platform === "win32"
+    ? resolvedEntry.toLowerCase() === currentFile.toLowerCase()
+    : resolvedEntry === currentFile;
+}
+
+if (isEntrypointModule()) {
+  await runCli();
 }

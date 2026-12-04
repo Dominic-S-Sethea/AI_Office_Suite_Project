@@ -5,3 +5,5 @@ export * from "./analytics.ts";
 export * from "./presentationAndBi.ts";
 export * from "./integration.ts";
 export * from "./governance.ts";
+export * from "./dataExplorer.ts";
+export * from "./telemetry.ts";

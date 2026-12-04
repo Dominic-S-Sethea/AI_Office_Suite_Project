@@ -2,7 +2,10 @@ import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import type { StudioDocument } from "@ai-office-suite/shared-contracts";
+import { redactAuditValue } from "@ai-office-suite/audit";
 import type { PgDatabaseAdapter, PgQueryExecutor } from "./adapter.ts";
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export interface MigrationManifestEntry {
   documentId: string;
@@ -370,6 +373,104 @@ export async function exportLogicalBackupSnapshot(db: PgDatabaseAdapter): Promis
     await tx.exec("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
     await assertBackupRoleCanBypassRls(tx);
     return exportCoreAndXiInTx(tx);
+  });
+}
+
+/**
+ * Exports a strictly tenant-scoped logical backup inside a `REPEATABLE READ READ ONLY`
+ * transaction under least-privilege `app_runtime` + PostgreSQL `FORCE RLS` without requiring `BYPASSRLS`.
+ */
+export async function exportTenantLogicalBackupSnapshot(
+  db: PgDatabaseAdapter,
+  tenantId: string,
+): Promise<LogicalBackupSnapshot & { tenantId: string }> {
+  if (typeof tenantId !== "string" || !UUID_PATTERN.test(tenantId)) {
+    throw new Error(`Invalid tenant UUID '${String(tenantId)}' for PostgreSQL RLS context.`);
+  }
+  return db.withTransaction(async (tx) => {
+    // PostgreSQL/PGlite requires SET TRANSACTION ISOLATION LEVEL before any query (including SET LOCAL ROLE / set_config)
+    await tx.exec("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    await tx.exec("SET LOCAL ROLE app_runtime");
+    await tx.query("SELECT set_config('app.current_tenant_id', $1, true)", [tenantId]);
+    await tx.query("SELECT set_config('app.current_workspace_id', '', true)");
+    const organizations = (await tx.query("SELECT * FROM organizations ORDER BY created_at, tenant_id")).rows;
+    const workspaces = (await tx.query("SELECT * FROM workspaces ORDER BY created_at, tenant_id, workspace_id")).rows;
+    const memberships = (await tx.query("SELECT * FROM memberships ORDER BY created_at, tenant_id, workspace_id, user_id")).rows;
+    const usersRaw = (
+      await tx.query<Record<string, unknown>>(
+        `SELECT u.user_id, u.email, u.token_version, u.status, u.created_at
+         FROM users u
+         WHERE EXISTS (SELECT 1 FROM memberships m WHERE m.user_id = u.user_id)
+         ORDER BY u.created_at, u.user_id`,
+      )
+    ).rows;
+    const users = usersRaw.map((u) => ({
+      ...u,
+      password_hash: "[REDACTED]",
+    }));
+    const documents = (await tx.query("SELECT * FROM documents ORDER BY created_at, tenant_id, document_id")).rows;
+    const documentVersions = (await tx.query("SELECT * FROM document_versions ORDER BY tenant_id, document_id, revision")).rows;
+    const auditLogs = (await tx.query("SELECT * FROM audit_logs ORDER BY created_at, audit_id")).rows;
+    const aiAppliedOperations = await queryOptionalTable(tx, "ai_applied_operations", "applied_at, tenant_id, document_id, operation_id");
+    const idempotencyKeys = await queryOptionalTable(tx, "idempotency_keys", "created_at, tenant_id, operation_scope, idempotency_key");
+    const xiArtifacts = await queryOptionalTable(tx, "xi_artifacts", "updated_at, tenant_id, artifact_id");
+    const xiArtifactRevisions = await queryOptionalTable(tx, "xi_artifact_revisions", "tenant_id, artifact_id, revision");
+    const xiDependencyEdges = await queryOptionalTable(tx, "xi_dependency_edges", "created_at, tenant_id, edge_id");
+    const xiWorkflowRuns = await queryOptionalTable(tx, "xi_workflow_runs", "updated_at, tenant_id, run_id");
+    const xiReportingPackages = await queryOptionalTable(tx, "xi_reporting_packages", "tenant_id, package_id, package_version");
+    const xiPackageApprovals = await queryOptionalTable(tx, "xi_package_approvals", "approved_at, tenant_id, approval_id");
+    const xiOutboxEvents = await queryOptionalTable(tx, "xi_outbox_events", "created_at, tenant_id, event_id");
+
+    const paTenantSubscriptions = await queryOptionalTable(tx, "pa_tenant_subscriptions", "tenant_id");
+    const paInvitations = await queryOptionalTable(tx, "pa_invitations", "tenant_id, invitation_id");
+    const paUsageReservations = await queryOptionalTable(tx, "pa_usage_reservations", "tenant_id, reservation_id");
+    const paUsageLedger = await queryOptionalTable(tx, "pa_usage_ledger", "tenant_id, ledger_id");
+    const paBillingWebhooks = await queryOptionalTable(tx, "pa_billing_webhooks", "tenant_id, provider_event_id");
+    const paFileObjects = await queryOptionalTable(tx, "pa_file_objects", "tenant_id, object_id, version");
+    const paJobs = await queryOptionalTable(tx, "pa_jobs", "tenant_id, job_id");
+    const paAiPolicies = await queryOptionalTable(tx, "pa_ai_policies", "tenant_id");
+    const paVoicePolicies = await queryOptionalTable(tx, "pa_voice_policies", "tenant_id");
+
+    const sanitizedTables = redactAuditValue({
+      organizations,
+      users,
+      workspaces,
+      memberships,
+      documents,
+      documentVersions,
+      auditLogs,
+      aiAppliedOperations,
+      idempotencyKeys,
+      migrationBatches: [] as unknown[],
+      xiArtifacts,
+      xiArtifactRevisions,
+      xiDependencyEdges,
+      xiWorkflowRuns,
+      xiReportingPackages,
+      xiPackageApprovals,
+      xiOutboxEvents,
+      ...(paInvitations.length > 0 || paTenantSubscriptions.length > 0 || paAiPolicies.length > 0
+        ? {
+            paTenantSubscriptions,
+            paInvitations,
+            paUsageReservations,
+            paUsageLedger,
+            paBillingWebhooks,
+            paFileObjects,
+            paJobs,
+            paAiPolicies,
+            paVoicePolicies,
+          }
+        : {}),
+    }) as Omit<LogicalBackupSnapshot, "snapshotVersion" | "exportedAt" | "integritySha256">;
+
+    return {
+      snapshotVersion: 2,
+      exportedAt: new Date().toISOString(),
+      tenantId,
+      integritySha256: computeBackupPayloadSha256(sanitizedTables),
+      ...sanitizedTables,
+    };
   });
 }
 
@@ -788,15 +889,28 @@ export async function restoreCoreAndXiInTx(
       await insertBatched(
         tx,
         "xi_artifact_revisions",
-        ["tenant_id", "artifact_id", "revision", "kind", "content_sha256", "restored_from_revision", "created_by", "created_at"],
-        ["::uuid", "", "", "", "", "", "::uuid", "::timestamptz"],
+        [
+          "tenant_id",
+          "workspace_id",
+          "artifact_id",
+          "revision",
+          "kind",
+          "content_sha256",
+          "restored_from_revision",
+          "payload_json",
+          "created_by",
+          "created_at",
+        ],
+        ["::uuid", "::uuid", "", "", "", "", "", "::jsonb", "::uuid", "::timestamptz"],
         (snapshot.xiArtifactRevisions as Array<Record<string, unknown>>).map((x) => [
           x.tenant_id,
+          x.workspace_id ?? null,
           x.artifact_id,
           x.revision,
           x.kind,
           x.content_sha256,
           x.restored_from_revision ?? null,
+          x.payload_json !== undefined && x.payload_json !== null ? toJsonText(x.payload_json) : null,
           x.created_by,
           x.created_at,
         ]),
@@ -868,10 +982,11 @@ export async function restoreCoreAndXiInTx(
       await insertBatched(
         tx,
         "xi_package_approvals",
-        ["tenant_id", "approval_id", "package_id", "package_version", "manifest_digest_sha256", "approver_id", "status", "approved_at"],
-        ["::uuid", "", "", "", "", "::uuid", "", "::timestamptz"],
+        ["tenant_id", "workspace_id", "approval_id", "package_id", "package_version", "manifest_digest_sha256", "approver_id", "status", "approved_at"],
+        ["::uuid", "::uuid", "", "", "", "", "::uuid", "", "::timestamptz"],
         (snapshot.xiPackageApprovals as Array<Record<string, unknown>>).map((x) => [
           x.tenant_id,
+          x.workspace_id ?? null,
           x.approval_id,
           x.package_id,
           x.package_version,
@@ -888,10 +1003,11 @@ export async function restoreCoreAndXiInTx(
       await insertBatched(
         tx,
         "xi_outbox_events",
-        ["tenant_id", "event_id", "event_type", "aggregate_type", "aggregate_id", "payload_json", "idempotency_key", "status", "created_at"],
-        ["::uuid", "::uuid", "", "", "", "::jsonb", "", "", "::timestamptz"],
+        ["tenant_id", "workspace_id", "event_id", "event_type", "aggregate_type", "aggregate_id", "payload_json", "idempotency_key", "status", "created_at"],
+        ["::uuid", "::uuid", "::uuid", "", "", "", "::jsonb", "", "", "::timestamptz"],
         (snapshot.xiOutboxEvents as Array<Record<string, unknown>>).map((x) => [
           x.tenant_id,
+          x.workspace_id ?? null,
           x.event_id,
           x.event_type,
           x.aggregate_type,

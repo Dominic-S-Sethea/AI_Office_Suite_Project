@@ -771,6 +771,7 @@ export async function verifyDatabaseRlsReadiness(
       can_update_users: boolean;
       can_access_revoked_jti: boolean;
       can_access_rate_limits: boolean;
+      can_access_mcp_oauth: boolean;
     }>(
       `SELECT
          has_column_privilege('app_runtime', 'public.users', 'password_hash', 'SELECT') AS can_read_pw_hash,
@@ -782,7 +783,11 @@ export async function verifyDatabaseRlsReadiness(
          CASE WHEN to_regclass('public.api_rate_limits') IS NOT NULL
            THEN has_table_privilege('app_runtime', 'public.api_rate_limits', 'SELECT,INSERT,UPDATE,DELETE')
            ELSE false
-         END AS can_access_rate_limits`,
+         END AS can_access_rate_limits,
+         CASE WHEN to_regclass('public.mcp_oauth_tokens') IS NOT NULL
+           THEN has_table_privilege('app_runtime', 'public.mcp_oauth_tokens', 'SELECT,INSERT,UPDATE,DELETE')
+           ELSE false
+         END AS can_access_mcp_oauth`,
     );
     const privRow = privRes.rows[0];
     usersPasswordHashIsolated = Boolean(
@@ -790,7 +795,8 @@ export async function verifyDatabaseRlsReadiness(
         !privRow.can_read_pw_hash &&
         !privRow.can_update_users &&
         !privRow.can_access_revoked_jti &&
-        !privRow.can_access_rate_limits,
+        !privRow.can_access_rate_limits &&
+        !privRow.can_access_mcp_oauth,
     );
 
     const rlsRes = await db.query<{ relname: string; relrowsecurity: boolean; relforcerowsecurity: boolean }>(

@@ -910,7 +910,13 @@ export class PlatformGovernanceService {
           throw err;
         }
 
-        // Audit NEVER logs rawToken — only invitationId and metadata (redaction enforced)
+        const maskedEmail = (() => {
+          const at = normalizedEmail.indexOf("@");
+          if (at <= 0) return "[REDACTED_EMAIL]";
+          return `${normalizedEmail.slice(0, 1)}***@${normalizedEmail.slice(at + 1)}`;
+        })();
+
+        // Audit NEVER logs rawToken or unmasked PII emails — only invitationId and masked metadata (redaction enforced)
         await this.appendAuditLogTx(tx, {
           tenantId: params.tenantId,
           workspaceId: params.workspaceId,
@@ -921,8 +927,8 @@ export class PlatformGovernanceService {
           outcome: "success",
           targetType: "invitation",
           targetId: invitationId,
-          summary: `Invitation created for ${normalizedEmail} as '${params.invitedRole}'.`,
-          metadata: { invitedRole: params.invitedRole, expiresAt, raw_invite_token: "[REDACTED]" },
+          summary: `Invitation created for ${maskedEmail} as '${params.invitedRole}'.`,
+          metadata: { invitedRole: params.invitedRole, emailMasked: maskedEmail, expiresAt, raw_invite_token: "[REDACTED]" },
         });
 
         const r = res.rows[0]!;

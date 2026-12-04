@@ -6,10 +6,90 @@ import type {
   StudioDocument,
 } from "@ai-office-suite/shared-contracts";
 
+export const MAX_DOCUMENT_IMAGE_BYTES = 2 * 1024 * 1024;
+const SAFE_RASTER_IMAGE_DATA_URI_RE = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/]+={0,2})$/;
+
+export function isSafeDocumentHref(raw: string): boolean {
+  if (typeof raw !== "string") return false;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 2048) return false;
+  if (/[\u0000-\u001f\u007f\s]/.test(trimmed)) return false;
+  if (/^https:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      return parsed.protocol === "https:" && parsed.hostname.length > 0;
+    } catch {
+      return false;
+    }
+  }
+  if (/^mailto:/i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol !== "mailto:") return false;
+      const recipients = decodeURIComponent(parsed.pathname)
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      return (
+        recipients.length > 0 &&
+        recipients.every((email) => /^[^\s@<>,]+@[^\s@<>,]+\.[^\s@<>,]+$/.test(email))
+      );
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export function validateSafeImageDataUri(
+  raw: unknown,
+  maxBytes = MAX_DOCUMENT_IMAGE_BYTES,
+):
+  | { ok: true; src: string; mime: "image/png" | "image/jpeg" | "image/webp"; base64: string; byteLength: number }
+  | { ok: false; message: string } {
+  if (typeof raw !== "string") {
+    return { ok: false, message: "Image src must be a string." };
+  }
+  const trimmed = raw.trim();
+  const match = trimmed.match(SAFE_RASTER_IMAGE_DATA_URI_RE);
+  if (!match) {
+    return {
+      ok: false,
+      message: "Image src must strictly match data:image/(png|jpeg|webp);base64,... (SVG and external URLs are rejected).",
+    };
+  }
+  const subtype = match[1] as "png" | "jpeg" | "webp";
+  const base64 = match[2]!;
+  const padding = base64.endsWith("==") ? 2 : base64.endsWith("=") ? 1 : 0;
+  const byteLength = Math.floor((base64.length * 3) / 4) - padding;
+  if (!Number.isFinite(byteLength) || byteLength <= 0 || byteLength > maxBytes) {
+    return {
+      ok: false,
+      message: `Image byte size must be > 0 and <= ${maxBytes} bytes.`,
+    };
+  }
+  return {
+    ok: true,
+    src: trimmed,
+    mime: `image/${subtype}`,
+    base64,
+    byteLength,
+  };
+}
+
 export const textMarksSchema = z.object({
   bold: z.boolean().optional(),
   italic: z.boolean().optional(),
   underline: z.boolean().optional(),
+  href: z
+    .string()
+    .trim()
+    .min(1)
+    .max(2048)
+    .refine(isSafeDocumentHref, {
+      message: "href must be a valid https:// or mailto: URL (max 2048 chars).",
+    })
+    .optional(),
   highlight: z.string().max(40).optional(),
   fontFamily: z.string().max(100).optional(),
   fontSizePt: z.number().min(6).max(96).optional(),
@@ -112,6 +192,20 @@ export const documentBlockSchema = z.discriminatedUnion("type", [
       policyVersion: z.number().int().min(1).max(1_000_000).optional(),
     }),
   }),
+  z.object({
+    id: z.string().min(1).max(120),
+    type: z.literal("image"),
+    src: z
+      .string()
+      .max(2_850_000)
+      .refine((val) => validateSafeImageDataUri(val).ok, {
+        message: "Image src must be a valid base64 PNG, JPEG, or WebP data URI (<= 2 MB).",
+      }),
+    alt: z.string().max(500),
+    widthPx: z.number().int().min(32).max(1600).optional(),
+    caption: z.string().max(500).optional(),
+    alignment: alignmentSchema.optional(),
+  }),
 ]) satisfies z.ZodType<DocumentBlock>;
 
 const uniqueDocumentBlocksSchema = z
@@ -146,12 +240,25 @@ export const pageLayoutSchema = z.object({
   showPageNumbers: z.boolean(),
 });
 
-export const createDocumentSchema = z.object({
-  title: z.string().trim().min(1).max(200),
-  language: z.enum(["en", "km", "bilingual"]).default("bilingual"),
-  layout: pageLayoutSchema.optional(),
-  blocks: uniqueDocumentBlocksSchema.optional(),
-});
+export const createDocumentSchema = z
+  .object({
+    title: z.string().trim().min(1).max(200).optional(),
+    language: z.enum(["en", "km", "bilingual"]).default("bilingual"),
+    layout: pageLayoutSchema.optional(),
+    blocks: uniqueDocumentBlocksSchema.optional(),
+    templateId: z.string().trim().min(1).max(64).optional(),
+  })
+  .superRefine((val, ctx) => {
+    if (!val.title && !val.templateId) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["title"],
+        message: "title is required when templateId is omitted.",
+      });
+    }
+  });
+
+export const createDocumentBodySchema = createDocumentSchema;
 
 export const updateDocumentSchema = z.object({
   title: z.string().trim().min(1).max(200).optional(),

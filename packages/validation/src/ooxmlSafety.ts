@@ -333,7 +333,18 @@ export function inspectAndExtractOoxmlZip(
           chunks.push(chunk);
         }
         if (final) {
-          entries[file.name] = concatChunks(chunks, entryActualBytes);
+          const entryBytes = concatChunks(chunks, entryActualBytes);
+          const lowerName = file.name.toLowerCase();
+          if (lowerName.endsWith(".xml") || lowerName.endsWith(".rels")) {
+            const xmlPreview = new TextDecoder("utf-8", { fatal: false }).decode(entryBytes.subarray(0, 65_536));
+            if (/<!(?:DOCTYPE|ENTITY)\b/i.test(xmlPreview)) {
+              throw new InternalOoxmlAbort(
+                "UNSAFE_OOXML_XML",
+                `${label} archive XML entry '${file.name}' contains prohibited DOCTYPE or ENTITY declaration.`,
+              );
+            }
+          }
+          entries[file.name] = entryBytes;
         }
       };
 

@@ -14,6 +14,13 @@ export type ChartKind =
   | "stacked_bar"
   | "line"
   | "pie"
+  | "area"
+  | "donut"
+  | "combo"
+  | "waterfall"
+  | "funnel"
+  | "scatter"
+  | "heatmap"
   | "table";
 
 export type ChartDataClassification =
@@ -334,4 +341,157 @@ export interface PublishedBiSnapshot {
   snapshotSha256: string;
   publishedAt: string;
 }
+
+// =============================================================================
+// Wave A — Power BI-Grade Interactive Dashboard, Graph & Diagram Studio
+// =============================================================================
+
+export type DashboardVisualType =
+  | "kpi_card"
+  | "bar"
+  | "stacked_bar"
+  | "line"
+  | "area"
+  | "donut"
+  | "combo"
+  | "waterfall"
+  | "funnel"
+  | "scatter"
+  | "heatmap"
+  | "table"
+  | "diagram";
+
+export type DashboardDiagramKind =
+  | "flowchart"
+  | "org_chart"
+  | "architecture"
+  | "swimlane"
+  | "value_stream"
+  | "decision_tree";
+
+export type DashboardDiagramNodeKind =
+  | "source"
+  | "process"
+  | "store"
+  | "decision"
+  | "kpi"
+  | "actor"
+  | "service"
+  | "output";
+
+export type DashboardDiagramNodeStatus = "healthy" | "warning" | "critical" | "neutral";
+
+export interface DashboardDiagramNode {
+  id: string;
+  label: string;
+  subtitle?: string;
+  kind?: DashboardDiagramNodeKind;
+  lane?: string;
+  status?: DashboardDiagramNodeStatus;
+  metricText?: string;
+  column?: number;
+  row?: number;
+}
+
+export interface DashboardDiagramEdge {
+  id: string;
+  fromId: string;
+  toId: string;
+  label?: string;
+  style?: "solid" | "dashed";
+}
+
+export interface DashboardDiagramSpec {
+  diagramId: string;
+  kind: DashboardDiagramKind;
+  titleEn: string;
+  titleKm: string;
+  direction?: "LR" | "TB";
+  nodes: DashboardDiagramNode[];
+  edges: DashboardDiagramEdge[];
+}
+
+export interface DashboardNarrativeInsight {
+  insightId: string;
+  severity: "positive" | "neutral" | "warning";
+  title: string;
+  summary: string;
+  metricRef?: string;
+}
+
+export interface DashboardKpiConfig {
+  value: string;
+  delta?: string;
+  deltaPositive?: boolean;
+  sparkline?: number[];
+  goalLabel?: string;
+  unit?: string;
+  metricRef?: string;
+  category?: string;
+}
+
+export interface DashboardTableConfig {
+  columns: string[];
+  rows: string[][];
+  categoryColumnIndex?: number;
+}
+
+export interface DashboardCanvasTile {
+  tileId: string;
+  title: string;
+  titleKm?: string;
+  visualType: DashboardVisualType;
+  colSpan: 4 | 6 | 8 | 12;
+  rowHeight?: "sm" | "md" | "lg";
+  datasetSource?: string;
+  chartSpec?: ChartSpec;
+  diagramSpec?: DashboardDiagramSpec;
+  kpiConfig?: DashboardKpiConfig;
+  tableConfig?: DashboardTableConfig;
+  crossFilterField?: string;
+  goalValue?: number;
+  paletteId?: string;
+}
+
+export interface DashboardActiveFilters {
+  departments?: string[];
+  region?: string;
+  currency?: "USD" | "KHR";
+  language?: "en" | "km";
+  selectedCategory?: string;
+}
+
+export interface InteractiveDashboardDocument {
+  dashboardId: string;
+  tenantId: string;
+  workspaceId: string;
+  title: string;
+  titleKm?: string;
+  description?: string;
+  revision: number;
+  themeMode?: "auto" | "dark" | "light";
+  activeFilters: DashboardActiveFilters;
+  tiles: DashboardCanvasTile[];
+  insights: DashboardNarrativeInsight[];
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DashboardAiProposal {
+  proposalId: string;
+  dashboardId: string;
+  expectedRevision: number;
+  prompt: string;
+  inputLanguage: "en" | "km";
+  actionSummary: string;
+  addedTiles: DashboardCanvasTile[];
+  updatedTiles: DashboardCanvasTile[];
+  narrativeSummary: string;
+  requiresApproval: true;
+  source: "typed_ai";
+  createdAt: string;
+  proposalSignature?: string;
+}
+
 
