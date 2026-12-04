@@ -11,10 +11,12 @@ COPY platform/authorization/package.json platform/authorization/
 COPY platform/database/package.json platform/database/
 COPY platform/identity/package.json platform/identity/
 COPY platform/storage/package.json platform/storage/
+COPY engines/analytics/package.json engines/analytics/
 COPY engines/calculation/package.json engines/calculation/
 COPY engines/data-processing/package.json engines/data-processing/
 COPY engines/document/package.json engines/document/
 COPY engines/file-conversion/package.json engines/file-conversion/
+COPY engines/intelligence/package.json engines/intelligence/
 COPY engines/integration/package.json engines/integration/
 COPY engines/presentation/package.json engines/presentation/
 COPY engines/speech/package.json engines/speech/
@@ -40,12 +42,13 @@ COPY --from=deps /app/node_modules ./node_modules
 COPY package.json tsconfig.base.json ./
 COPY packages ./packages
 COPY platform ./platform
+COPY engines/analytics ./engines/analytics
 COPY engines/calculation ./engines/calculation
 COPY engines/data-processing ./engines/data-processing
 COPY engines/document ./engines/document
 COPY engines/file-conversion ./engines/file-conversion
-COPY engines/integration/package.json ./engines/integration/package.json
-COPY engines/integration/src/pgPersistence.ts ./engines/integration/src/pgPersistence.ts
+COPY engines/intelligence ./engines/intelligence
+COPY engines/integration ./engines/integration
 COPY engines/presentation ./engines/presentation
 COPY engines/speech ./engines/speech
 COPY modules ./modules

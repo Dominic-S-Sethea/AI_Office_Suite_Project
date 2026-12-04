@@ -49,7 +49,7 @@ export function verifySpeechGateSource(source) {
 export function runHygieneAudit(root = process.cwd()) {
   const failures = [];
 
-  const tracked = execFileSync("git", ["ls-files"], { cwd: root, encoding: "utf8" })
+  const tracked = execFileSync("git", ["ls-files"], { cwd: root, encoding: "utf8", windowsHide: true, shell: false })
     .split("\n")
     .map((s) => s.trim())
     .filter(Boolean);
