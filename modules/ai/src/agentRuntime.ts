@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type {
   ActorContext,
   AgentRunRecord,
@@ -17,6 +17,7 @@ import { AiPlanningError } from "./planner.ts";
 import {
   getAIProviderAdapter,
   ModelRoutingPolicyEngine,
+  sanitizeOutboundPromptPayload,
   type AIProviderAdapter,
 } from "./providers.ts";
 import type { CorporateKnowledgeIndex } from "./knowledgeRetrieval.ts";
@@ -71,6 +72,16 @@ export interface ExecuteAgentRunInput {
   approved: boolean;
   knowledgeQuery?: string;
   steps: readonly PlannedToolStep[];
+  /** Optional structured output schema identifier forwarded to AIProviderAdapter. */
+  structuredOutputSchemaId?: string;
+  /** Optional strict JSON Schema enforced on external LLM structured responses. */
+  structuredOutputSchema?: Record<string, unknown>;
+  /** Optional caller AbortSignal forwarded to provider inference. */
+  signal?: AbortSignal;
+  /** Optional output token ceiling forwarded to provider inference. */
+  maxOutputTokens?: number;
+  /** Optional caller request correlation identifier. */
+  requestId?: string;
   /** Optional hook invoked right before provider inference; return `{ cancel: true }` to test pre-inference cancel. */
   beforeInferenceHook?: (runId: string) => Promise<{ cancel?: boolean } | void>;
   /** Optional hook invoked right before executing a step; return true to trigger mid-run cancellation (AI-T24). */
@@ -440,15 +451,40 @@ export class AiIntelligenceCore {
       }
 
       // 7. Provider inference (strictly fail-closed for locked external providers!)
+      const rawGroundedContext = retrievalResult?.citations[0]
+        ? retrievalResult.citations.map((c) => c.excerpt).join(" | ")
+        : undefined;
+      const isExternalModel = !routingDecision.selected.isMock;
+      const promptScrub = isExternalModel
+        ? sanitizeOutboundPromptPayload(input.instruction)
+        : { sanitized: input.instruction, redactionCount: 0 };
+      const groundedScrub =
+        rawGroundedContext !== undefined
+          ? isExternalModel
+            ? sanitizeOutboundPromptPayload(rawGroundedContext)
+            : { sanitized: rawGroundedContext, redactionCount: 0 }
+          : undefined;
+      const structuredOutputSchemaId =
+        input.structuredOutputSchemaId ??
+        (input.steps.length > 0 ? "agent_tool_plan_v1" : "ai_grounded_interpretation_v1");
+      const actorPseudonym = createHash("sha256")
+        .update(`${input.actor.tenantId}:${input.actor.userId}`, "utf8")
+        .digest("hex")
+        .slice(0, 32);
+
       const inference = await adapter.infer({
         model: routingDecision.selected,
-        prompt: input.instruction,
+        prompt: promptScrub.sanitized,
         inputLanguage: input.inputLanguage,
         outputLanguage: input.outputLanguage,
         classification: input.classification,
-        ...(retrievalResult?.citations[0]
-          ? { groundedContextSummary: retrievalResult.citations.map((c) => c.excerpt).join(" | ") }
-          : {}),
+        structuredOutputSchemaId,
+        ...(input.structuredOutputSchema ? { structuredOutputSchema: input.structuredOutputSchema } : {}),
+        ...(groundedScrub ? { groundedContextSummary: groundedScrub.sanitized } : {}),
+        ...(input.signal ? { signal: input.signal } : {}),
+        ...(input.maxOutputTokens !== undefined ? { maxOutputTokens: input.maxOutputTokens } : {}),
+        requestId: input.requestId ?? runId,
+        actorPseudonym,
       });
       run.tokensUsed = inference.inputTokens + inference.outputTokens;
       run.isMock = inference.isMock;

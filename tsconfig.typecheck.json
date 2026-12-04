@@ -27,7 +27,8 @@
       "@ai-office-suite/speech-engine": ["./engines/speech/src/index.ts"],
       "@ai-office-suite/documents-module": ["./modules/documents/src/index.ts"],
       "@ai-office-suite/ai-module": ["./modules/ai/src/index.ts"],
-      "@ai-office-suite/workers": ["./apps/workers/src/index.ts"]
+      "@ai-office-suite/workers": ["./apps/workers/src/index.ts"],
+      "@ai-office-suite/mcp-gemini": ["./apps/mcp-gemini/src/index.ts"]
     }
   },
   "include": [
@@ -37,6 +38,7 @@
     "modules/*/src/**/*.ts",
     "apps/api/src/**/*.ts",
     "apps/workers/src/**/*.ts",
+    "apps/mcp-gemini/src/**/*.ts",
     "apps/web/src/**/*.ts",
     "apps/web/src/**/*.tsx",
     "tests/**/*.ts",

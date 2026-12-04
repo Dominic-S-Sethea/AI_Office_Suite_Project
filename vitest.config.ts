@@ -29,6 +29,7 @@ export default defineConfig({
       "@ai-office-suite/documents-module": path.resolve(__dirname, "modules/documents/src/index.ts"),
       "@ai-office-suite/ai-module": path.resolve(__dirname, "modules/ai/src/index.ts"),
       "@ai-office-suite/workers": path.resolve(__dirname, "apps/workers/src/index.ts"),
+      "@ai-office-suite/mcp-gemini": path.resolve(__dirname, "apps/mcp-gemini/src/index.ts"),
     },
   },
   test: {
@@ -43,6 +44,7 @@ export default defineConfig({
       include: [
         "apps/api/src/**/*.ts",
         "apps/workers/src/**/*.ts",
+        "apps/mcp-gemini/src/**/*.ts",
         "apps/web/src/**/*.{ts,tsx}",
         "engines/*/src/**/*.ts",
         "modules/*/src/**/*.ts",
