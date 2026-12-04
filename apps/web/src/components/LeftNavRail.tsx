@@ -30,6 +30,13 @@ interface LeftNavRailProps {
   openHeaderId: FixedHeaderId | null;
   onToggleHeader: (id: FixedHeaderId | null) => void;
   mobileOpen?: boolean;
+  collapsed?: boolean;
+  onToggleCollapse?: () => void;
+  appearanceActive?: boolean;
+  onOpenAppearance?: () => void;
+  onOpenFeedback?: () => void;
+  onOpenCommandPalette?: () => void;
+  onOpenGuidedNavigation?: () => void;
 }
 
 function SectionIcon({ id }: { id: FixedHeaderId }) {
@@ -91,6 +98,13 @@ function LeftNavRailInner({
   openHeaderId,
   onToggleHeader,
   mobileOpen = false,
+  collapsed = false,
+  onToggleCollapse,
+  appearanceActive = false,
+  onOpenAppearance,
+  onOpenFeedback,
+  onOpenCommandPalette,
+  onOpenGuidedNavigation,
 }: LeftNavRailProps) {
   const railRef = useRef<HTMLElement | null>(null);
   const headerBtnRefs = useRef<Partial<Record<FixedHeaderId, HTMLButtonElement | null>>>({});
@@ -200,14 +214,45 @@ function LeftNavRailInner({
     }
   }
 
+  const hasUtilities = Boolean(
+    onOpenAppearance || onOpenFeedback || onOpenCommandPalette || onOpenGuidedNavigation,
+  );
+
   return (
     <nav
       id="workspace-left-rail"
       ref={railRef}
-      className={`left-fixed-rail ${mobileOpen ? "is-mobile-open" : ""}`}
+      data-ai-component-id="left-nav-rail"
+      className={`left-fixed-rail ${mobileOpen ? "is-mobile-open" : ""} ${collapsed ? "is-collapsed" : ""}`.trim()}
       aria-label="Workspace Sections"
     >
-      <div className="left-rail-heading">Sections</div>
+      <div className="left-rail-heading-row">
+        <div className="left-rail-heading">{collapsed ? "Nav" : "Sections"}</div>
+        {onToggleCollapse && (
+          <button
+            type="button"
+            className="pm-rail-collapse-btn"
+            aria-label={collapsed ? "Expand navigation rail" : "Collapse navigation rail"}
+            aria-expanded={!collapsed}
+            onClick={onToggleCollapse}
+            title={collapsed ? "Expand rail" : "Collapse rail"}
+          >
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.7"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              {collapsed ? <polyline points="9 18 15 12 9 6" /> : <polyline points="15 18 9 12 15 6" />}
+            </svg>
+          </button>
+        )}
+      </div>
       <ul className="fixed-header-list" role="menubar" aria-orientation="vertical">
         {groups.map((group, groupIndex) => {
           const isOpen = openHeaderId === group.id;
@@ -226,6 +271,7 @@ function LeftNavRailInner({
                 }}
                 type="button"
                 role="menuitem"
+                data-tour-id={`nav-group-${group.id}`}
                 aria-haspopup="menu"
                 aria-expanded={isOpen}
                 aria-controls={menuId}
@@ -276,6 +322,8 @@ function LeftNavRailInner({
                           type="button"
                           role="menuitem"
                           tabIndex={isOpen ? 0 : -1}
+                          data-tour-id={sub.id === "new_blank" ? "new-document-trigger" : `nav-sub-${sub.id}`}
+                          data-testid={sub.id === "new_blank" ? "new-document-trigger" : undefined}
                           disabled={sub.disabled}
                           title={sub.title}
                           aria-current={sub.active ? "true" : undefined}
@@ -296,6 +344,71 @@ function LeftNavRailInner({
           );
         })}
       </ul>
+
+      {hasUtilities && (
+        <div className="pm-left-rail-utilities" role="group" aria-label="Workspace tools">
+          {onOpenCommandPalette && (
+            <button
+              type="button"
+              className="pm-rail-utility-btn"
+              onClick={onOpenCommandPalette}
+              title="Command Palette (Ctrl+K)"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <circle cx="11" cy="11" r="7" />
+                <line x1="21" y1="21" x2="16.65" y2="16.65" />
+              </svg>
+              {!collapsed && <span>Command Palette</span>}
+              {!collapsed && <kbd className="pm-keycap">Ctrl+K</kbd>}
+            </button>
+          )}
+          {onOpenAppearance && (
+            <button
+              type="button"
+              className={`pm-rail-utility-btn ${appearanceActive ? "is-active" : ""}`}
+              onClick={onOpenAppearance}
+              aria-current={appearanceActive ? "page" : undefined}
+              title="Appearance & 24-Theme Studio"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="9" />
+                <circle cx="12" cy="8" r="1.5" />
+                <circle cx="8.5" cy="13" r="1.5" />
+                <circle cx="15.5" cy="13" r="1.5" />
+              </svg>
+              {!collapsed && <span>Appearance &amp; Themes</span>}
+            </button>
+          )}
+          {onOpenGuidedNavigation && (
+            <button
+              type="button"
+              className="pm-rail-utility-btn"
+              onClick={onOpenGuidedNavigation}
+              title="Open Guided Navigation Tour"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="9" />
+                <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" />
+                <line x1="12" y1="17" x2="12.01" y2="17" />
+              </svg>
+              {!collapsed && <span>Guided Tour</span>}
+            </button>
+          )}
+          {onOpenFeedback && (
+            <button
+              type="button"
+              className="pm-rail-utility-btn"
+              onClick={onOpenFeedback}
+              title="Submit UI/UX Feedback"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+              </svg>
+              {!collapsed && <span>Feedback</span>}
+            </button>
+          )}
+        </div>
+      )}
     </nav>
   );
 }

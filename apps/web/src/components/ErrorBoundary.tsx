@@ -4,6 +4,7 @@ interface ErrorBoundaryProps {
   children: ReactNode;
   scopeLabel?: string;
   onReset?: () => void;
+  onErrorCaptured?: (scope: string, errorName: string) => void;
 }
 
 interface ErrorBoundaryState {
@@ -26,6 +27,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 
   override componentDidCatch(error: Error, info: ErrorInfo): void {
     console.error("[ErrorBoundary]", this.props.scopeLabel ?? "Workspace", error.message, info.componentStack);
+    this.props.onErrorCaptured?.(this.props.scopeLabel ?? "Workspace", error?.name || "RenderError");
   }
 
   private handleReset = (): void => {

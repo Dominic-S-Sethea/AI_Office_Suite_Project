@@ -12,9 +12,11 @@ import {
 import type {
   ActorContext,
   AuditEvent,
+  DocumentBlock,
   DocumentVersion,
   PageLayoutConfig,
   StudioDocument,
+  UxTelemetryLocale,
   WorkspaceRole,
 } from "@ai-office-suite/shared-contracts";
 import { PLANNED_FUTURE_STUDIOS } from "@ai-office-suite/shared-contracts";
@@ -27,9 +29,13 @@ import {
 import { AiVoicePanel } from "./components/AiVoicePanel.tsx";
 import { ErrorBoundary } from "./components/ErrorBoundary.tsx";
 import { LeftNavRail, type FixedHeaderId, type NavFixedHeaderGroup } from "./components/LeftNavRail.tsx";
-import { NewDocumentModal } from "./components/NewDocumentModal.tsx";
+import { NewDocumentModal, type NewDocumentCreatePayload } from "./components/NewDocumentModal.tsx";
 import type { HistorySectionTab, RevisionDiffPayload } from "./components/VersionAuditDrawer.tsx";
-import { WorkspaceSubPanel, type WorkspaceUtilityPanelId } from "./components/WorkspaceSubPanel.tsx";
+import {
+  WorkspaceSubPanel,
+  type InsertLinkedMetricInput,
+  type WorkspaceUtilityPanelId,
+} from "./components/WorkspaceSubPanel.tsx";
 import {
   arrayBufferToBase64,
   formatApiErrorMessage,
@@ -37,8 +43,69 @@ import {
   safeReadJson,
   trapDialogTabKey,
 } from "./lib/apiClient.ts";
+import {
+  loadPaperSurfaceMode,
+  savePaperSurfaceMode,
+  saveThemePreference,
+  type PaperSurfaceMode,
+} from "./lib/theme.ts";
+import {
+  CommandPaletteModal,
+  useCommandPaletteShortcut,
+  type CommandStudioTarget,
+} from "./components/CommandPaletteModal.tsx";
+import {
+  FeedbackDrawer,
+  type FeedbackStudioModule,
+} from "./components/feedback/FeedbackDrawer.tsx";
+import { GuidedNavigationOverlay } from "./components/guidedNavigation/GuidedNavigationOverlay.tsx";
+import {
+  AIEditFloatingBar,
+  AIEditTopbarButton,
+} from "./components/aiVisualEditor/AIEditToolbar.tsx";
+import { AIEditPanel } from "./components/aiVisualEditor/AIEditPanel.tsx";
+import { AnnotationCanvas } from "./components/aiVisualEditor/AnnotationCanvas.tsx";
+import { ComponentHighlighter } from "./components/aiVisualEditor/ComponentHighlighter.tsx";
+import { ThemeColorEditor } from "./components/theme/ThemeColorEditor.tsx";
+import { ThinkingMotionStudio } from "./components/thinkingMotion/ThinkingMotionStudio.tsx";
+import { CursorReactivityController } from "./components/ui/CursorReactivityController.tsx";
+import { ResolutionBanner } from "./components/ui/ResolutionBanner.tsx";
+import { UndoToastHUD } from "./components/ui/UndoToastHUD.tsx";
+import {
+  AIVisualEditorProvider,
+  useAIVisualEditor,
+} from "./hooks/useAIVisualEditor.tsx";
+import {
+  GuidedNavigationProvider,
+  useGuidedNavigation,
+} from "./hooks/useGuidedNavigation.tsx";
+import {
+  UxTelemetryProvider,
+  useUxTelemetry,
+  useUxTelemetryController,
+} from "./hooks/useUxTelemetry.tsx";
+import type { NavigationDestination } from "./services/guidedNavigation/navigationRegistry.ts";
+import {
+  ORB_SUPPRESSED_THEMES,
+  THEME_DEFINITIONS,
+  ThemeProvider,
+  useOptionalTheme,
+  useTheme,
+} from "./theme/ThemeProvider.tsx";
 
 const LazyVersionAuditDrawer = lazy(() => import("./components/VersionAuditDrawer.tsx"));
+const LazySpreadsheetStudio = lazy(() =>
+  import("./components/SpreadsheetStudio.tsx").then((m) => ({ default: m.SpreadsheetStudio })),
+);
+const LazyPresentationStudio = lazy(() =>
+  import("./components/PresentationStudio.tsx").then((m) => ({ default: m.PresentationStudio })),
+);
+const LazyBiStudio = lazy(() =>
+  import("./components/BiStudio.tsx").then((m) => ({ default: m.BiStudio })),
+);
+const LazyAppearanceStudio = lazy(() =>
+  import("./components/AppearanceStudio.tsx").then((m) => ({ default: m.AppearanceStudio })),
+);
 
 function DrawerLoadingFallback({ onClose }: { onClose: () => void }) {
   const panelRef = useRef<HTMLDivElement | null>(null);
@@ -87,7 +154,271 @@ function DrawerLoadingFallback({ onClose }: { onClose: () => void }) {
 
 type AuthMode = "provisional-local" | "jwt-pg";
 type BootState = "loading" | "ready" | "unreachable";
-type ActiveStudioId = "documents" | "spreadsheets" | "presentations" | "analytics";
+type ActiveStudioId = "documents" | "spreadsheets" | "presentations" | "analytics" | "appearance";
+
+const VALID_STUDIOS = new Set<ActiveStudioId>([
+  "documents",
+  "spreadsheets",
+  "presentations",
+  "analytics",
+  "appearance",
+]);
+
+function parseInitialStudioFromLocation(): ActiveStudioId {
+  if (typeof window === "undefined") return "documents";
+  try {
+    const raw = new URLSearchParams(window.location.search).get("tab")?.trim();
+    if (raw && VALID_STUDIOS.has(raw as ActiveStudioId)) {
+      return raw as ActiveStudioId;
+    }
+  } catch {
+    // ignore URL parse failure in restricted test environments
+  }
+  return "documents";
+}
+
+const SIDEBAR_GROUP_TO_HEADER_ID: Record<string, FixedHeaderId> = {
+  "Files & Docs": "files",
+  "Page & Style": "layout",
+  "Data & Analytics": "data",
+  Workflows: "workflows",
+  "Versions & Audit": "versions",
+  "Admin & Governance": "admin",
+};
+
+function mapStudioToFeatureArea(
+  studio: ActiveStudioId,
+  biMode: "report" | "powerbi" | "explorer" = "report",
+): string {
+  switch (studio) {
+    case "spreadsheets":
+      return "spreadsheet_studio";
+    case "presentations":
+      return "presentation_studio";
+    case "analytics":
+      return biMode === "explorer" ? "data_explorer" : "powerbi_studio";
+    case "appearance":
+      return "appearance_studio";
+    default:
+      return "document_editor";
+  }
+}
+
+function mapSubPanelToFeatureArea(panel: Exclude<WorkspaceUtilityPanelId, null>): string {
+  switch (panel) {
+    case "data_prep":
+      return "data_prep";
+    case "certified_metrics":
+      return "powerbi_studio";
+    case "duckdb_spill":
+      return "data_explorer";
+    case "workflow_links":
+    case "workflow_packages":
+    case "workflow_outbox":
+      return "workflow_packages";
+    case "page_size":
+    case "page_fonts":
+    case "linked_metrics":
+      return "document_editor";
+    default:
+      return "admin_governance";
+  }
+}
+
+function mapStudioToFeedbackModule(studio: ActiveStudioId): FeedbackStudioModule {
+  switch (studio) {
+    case "spreadsheets":
+      return "Spreadsheets";
+    case "presentations":
+      return "Presentations";
+    case "analytics":
+      return "Intelligence BI & Diagrams";
+    case "appearance":
+      return "Appearance & Themes";
+    default:
+      return "Document Studio";
+  }
+}
+
+interface AuthenticatedTopbarExtrasProps {
+  effectiveRole: WorkspaceRole;
+  commandPaletteOpen: boolean;
+  onToggleCommandPalette: () => void;
+  onOpenFeedback: () => void;
+}
+
+function AuthenticatedTopbarExtras({
+  effectiveRole,
+  commandPaletteOpen,
+  onToggleCommandPalette,
+  onOpenFeedback,
+}: AuthenticatedTopbarExtrasProps) {
+  const { openPicker } = useGuidedNavigation();
+  const telemetry = useUxTelemetry();
+  useCommandPaletteShortcut(true, commandPaletteOpen, onToggleCommandPalette);
+
+  return (
+    <>
+      <button
+        type="button"
+        className="btn btn-compact pm-cmd-trigger"
+        data-testid="command-palette-trigger"
+        aria-label="Open Command Palette (Ctrl+K)"
+        onClick={onToggleCommandPalette}
+        title="Command Palette (Ctrl+K / Cmd+K)"
+      >
+        <span>Command</span>
+        <kbd className="pm-keycap">Ctrl+K</kbd>
+      </button>
+      <button
+        type="button"
+        className="btn btn-compact pm-guide-trigger"
+        data-testid="guided-nav-trigger"
+        aria-label="Open Guided Navigation"
+        onClick={() => {
+          telemetry.trackFeatureUse("guided_navigation", "help_trigger", {
+            studioId: "shell",
+            targetId: "guided-nav-trigger",
+          });
+          openPicker();
+        }}
+        title="Interactive Guided Navigation & Voice Tour"
+      >
+        ? Guide
+      </button>
+      <button
+        type="button"
+        className="btn btn-compact pm-feedback-trigger"
+        data-testid="feedback-drawer-trigger"
+        aria-label="Open Feedback Drawer"
+        onClick={() => {
+          telemetry.trackFeatureUse("feedback_drawer", "open_feedback", {
+            studioId: "shell",
+            targetId: "feedback-drawer-trigger",
+          });
+          onOpenFeedback();
+        }}
+        title="Submit UI/UX feedback or view triage queue"
+      >
+        Feedback
+      </button>
+      <AIEditTopbarButton role={effectiveRole} />
+    </>
+  );
+}
+
+interface AuthenticatedWorkspaceOverlaysProps {
+  effectiveRole: WorkspaceRole;
+  activeStudio: ActiveStudioId;
+  apiHeaders: Record<string, string>;
+  commandPaletteOpen: boolean;
+  feedbackOpen: boolean;
+  onCloseCommandPalette: () => void;
+  onRequestOpenCommandPalette: () => void;
+  onCloseFeedback: () => void;
+  onSwitchStudio: (studio: CommandStudioTarget) => void;
+  onToggleEmbeddedMcp: () => void;
+  onOpenNewDocument: () => void;
+  onOpenNewPowerBiDashboard: () => void;
+  onOpenDataExplorer: () => void;
+  onOpenUxTelemetry: () => void;
+  onOpenFeedbackDrawer: () => void;
+  onUnauthorized: () => void;
+}
+
+function AuthenticatedWorkspaceOverlays({
+  effectiveRole,
+  activeStudio,
+  apiHeaders,
+  commandPaletteOpen,
+  feedbackOpen,
+  onCloseCommandPalette,
+  onRequestOpenCommandPalette,
+  onCloseFeedback,
+  onSwitchStudio,
+  onToggleEmbeddedMcp,
+  onOpenNewDocument,
+  onOpenNewPowerBiDashboard,
+  onOpenDataExplorer,
+  onOpenUxTelemetry,
+  onOpenFeedbackDrawer,
+  onUnauthorized,
+}: AuthenticatedWorkspaceOverlaysProps) {
+  const { openPicker } = useGuidedNavigation();
+  const aiEditor = useAIVisualEditor();
+  const { theme, setTheme } = useTheme();
+
+  return (
+    <>
+      <GuidedNavigationOverlay />
+      <CommandPaletteModal
+        isOpen={commandPaletteOpen}
+        onClose={onCloseCommandPalette}
+        onRequestOpen={onRequestOpenCommandPalette}
+        role={effectiveRole}
+        activeStudio={activeStudio}
+        aiVisualEditorOpen={aiEditor.isOpen}
+        currentThemePreset={theme}
+        onSwitchStudio={onSwitchStudio}
+        onToggleEmbeddedMcp={onToggleEmbeddedMcp}
+        onOpenNewDocument={onOpenNewDocument}
+        onOpenNewPowerBiDashboard={onOpenNewPowerBiDashboard}
+        onOpenGuidedNavigation={openPicker}
+        onOpenFeedbackDrawer={onOpenFeedbackDrawer}
+        onQuickSwitchTheme={(preset) => setTheme(preset)}
+        onToggleAiVisualEditor={
+          aiEditor.canEdit ? () => aiEditor.toggleEditor() : undefined
+        }
+        extraCommands={[
+          {
+            id: "open-data-explorer",
+            category: "Studios",
+            title: "Open Data Analysis & Pivot Explorer",
+            subtitle: "Upload CSV/XLSX, run pivot/what-if, correlations, anomalies & forecast",
+            shortcut: "Explorer",
+            keywords: ["data analysis", "pivot", "csv", "xlsx", "forecast", "correlation", "anomaly", "what-if", "explorer"],
+            accentVar: "--pm-accent",
+            icon: "analytics",
+            onExecute: () => {
+              onOpenDataExplorer();
+              onCloseCommandPalette();
+            },
+          },
+          {
+            id: "open-ux-telemetry",
+            category: "AI & Tools",
+            title: "Open UX Telemetry & Usability Insights",
+            subtitle: "Inspect feature usability scores, rage/dead clicks, funnels & recommendations",
+            shortcut: "UX",
+            keywords: ["telemetry", "ux", "usability", "friction", "rage click", "dead click", "funnel", "insights", "analytics"],
+            accentVar: "--pm-accent",
+            icon: "analytics",
+            onExecute: () => {
+              onOpenUxTelemetry();
+              onCloseCommandPalette();
+            },
+          },
+        ]}
+      />
+      <FeedbackDrawer
+        isOpen={feedbackOpen}
+        onClose={onCloseFeedback}
+        role={effectiveRole}
+        apiHeaders={apiHeaders}
+        defaultStudio={mapStudioToFeedbackModule(activeStudio)}
+        onUnauthorized={onUnauthorized}
+      />
+      {effectiveRole === "owner" && (
+        <>
+          <AIEditFloatingBar role={effectiveRole} />
+          <ComponentHighlighter />
+          <AnnotationCanvas />
+          <AIEditPanel />
+        </>
+      )}
+    </>
+  );
+}
 
 const PAGE_SIZE = 50;
 
@@ -121,37 +452,106 @@ const DEFAULT_PAGE_LAYOUT: PageLayoutConfig = {
 };
 
 export function App() {
+  const existingTheme = useOptionalTheme();
+  if (!existingTheme) {
+    return (
+      <ThemeProvider>
+        <AppShellBootstrap />
+      </ThemeProvider>
+    );
+  }
+  return <AppShellBootstrap />;
+}
+
+function AppShellBootstrap() {
+  const {
+    theme,
+    presetName,
+    themeColors,
+    themeMode,
+    resolvedThemeMode,
+    primaryColor,
+    secondaryColor,
+    highContrast,
+    ambientOrbs,
+    motionSpeed,
+    reducedMotion,
+    setTheme,
+    setThemeMode,
+  } = useTheme();
   const [authMode, setAuthMode] = useState<AuthMode>("provisional-local");
   const [bootState, setBootState] = useState<BootState>("loading");
   const [bootAttempt, setBootAttempt] = useState(0);
   const [sessionActor, setSessionActor] = useState<ActorContext | null>(null);
   const [prototypeRole, setPrototypeRole] = useState<WorkspaceRole>("editor");
 
+  const [paperSurface, setPaperSurface] = useState<PaperSurfaceMode>(() => loadPaperSurfaceMode());
+
+  useEffect(() => {
+    saveThemePreference(themeMode);
+  }, [themeMode]);
+
+  useEffect(() => {
+    savePaperSurfaceMode(paperSurface);
+  }, [paperSurface]);
+
   // 3-zone workspace navigation state
-  const [activeStudio, setActiveStudio] = useState<ActiveStudioId>("documents");
+  const [activeStudio, setActiveStudio] = useState<ActiveStudioId>(() =>
+    parseInitialStudioFromLocation(),
+  );
+  const [biMode, setBiMode] = useState<"report" | "powerbi" | "explorer">("report");
+  const [railCollapsed, setRailCollapsed] = useState(false);
+  const [themeMenuOpen, setThemeMenuOpen] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [openMcpSignal, setOpenMcpSignal] = useState(0);
+  const themeMenuRef = useRef<HTMLDivElement | null>(null);
   const [openFixedHeader, setOpenFixedHeader] = useState<FixedHeaderId | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [docsDrawerOpen, setDocsDrawerOpen] = useState(() =>
     typeof window !== "undefined" && typeof window.matchMedia === "function"
-      ? !window.matchMedia("(max-width: 960px)").matches
+      ? !window.matchMedia("(max-width: 1180px)").matches
       : true,
   );
   const [activeSubPanel, setActiveSubPanel] = useState<WorkspaceUtilityPanelId>(null);
   const scrollStageRef = useRef<HTMLDivElement | null>(null);
 
-  const toggleSubPanel = useCallback((panel: Exclude<WorkspaceUtilityPanelId, null>) => {
-    setActiveSubPanel((prev) => {
-      const next = prev === panel ? null : panel;
-      if (next && scrollStageRef.current && typeof scrollStageRef.current.scrollTo === "function") {
-        const prefersReduced =
-          typeof window !== "undefined" &&
-          typeof window.matchMedia === "function" &&
-          window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-        scrollStageRef.current.scrollTo({ top: 0, behavior: prefersReduced ? "auto" : "smooth" });
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.get("tab") !== activeStudio) {
+        url.searchParams.set("tab", activeStudio);
+        window.history.replaceState(null, "", url.pathname + url.search + url.hash);
       }
-      return next;
-    });
-  }, []);
+    } catch {
+      // Ignore non-standard history environments cleanly.
+    }
+  }, [activeStudio]);
+
+  useEffect(() => {
+    if (!themeMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (
+        themeMenuRef.current &&
+        e.target instanceof Node &&
+        !themeMenuRef.current.contains(e.target)
+      ) {
+        setThemeMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setThemeMenuOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [themeMenuOpen]);
 
   // jwt-pg sign-in form state
   const [loginEmail, setLoginEmail] = useState("");
@@ -189,12 +589,13 @@ export function App() {
     );
   }, []);
 
-  // New blank document modal state
+  // New blank/templated document modal state
   const [newDocModalOpen, setNewDocModalOpen] = useState(false);
   const [newDocTitle, setNewDocTitle] = useState("");
   const [newDocLanguage, setNewDocLanguage] = useState<"en" | "km" | "bilingual">("bilingual");
   const [newDocSize, setNewDocSize] = useState<"A4" | "Letter">("A4");
   const [newDocOrientation, setNewDocOrientation] = useState<"portrait" | "landscape">("portrait");
+  const [newDocTemplateId, setNewDocTemplateId] = useState("blank");
   const [newDocError, setNewDocError] = useState<string | null>(null);
   const [isCreatingDoc, setIsCreatingDoc] = useState(false);
 
@@ -384,6 +785,66 @@ export function App() {
       "x-workspace-id": "ws_corporate_hq",
     };
   }, [authMode, prototypeRole]);
+
+  const telemetryHeadersRef = useRef<Record<string, string>>(apiHeaders);
+  telemetryHeadersRef.current = apiHeaders;
+  const telemetryStudioRef = useRef<ActiveStudioId>(activeStudio);
+  telemetryStudioRef.current = activeStudio;
+  const telemetryLocaleRef = useRef<UxTelemetryLocale>(
+    (draftLanguage ?? activeDoc?.language ?? "en") as UxTelemetryLocale,
+  );
+  telemetryLocaleRef.current = (draftLanguage ?? activeDoc?.language ?? "en") as UxTelemetryLocale;
+  const telemetryAuthRef = useRef<boolean>(isAuthenticated);
+  telemetryAuthRef.current = isAuthenticated;
+
+  const telemetry = useUxTelemetryController({
+    getHeaders: () => telemetryHeadersRef.current,
+    getStudio: () => telemetryStudioRef.current,
+    getLocale: () => telemetryLocaleRef.current,
+    isAuthenticated: () => telemetryAuthRef.current,
+  });
+
+  const toggleSubPanel = useCallback(
+    (panel: Exclude<WorkspaceUtilityPanelId, null>) => {
+      setActiveSubPanel((prev) => {
+        const next = prev === panel ? null : panel;
+        if (next) {
+          telemetry.trackFeatureUse(mapSubPanelToFeatureArea(next), "panel_open", {
+            studioId: telemetryStudioRef.current,
+            targetId: next,
+          });
+          if (scrollStageRef.current && typeof scrollStageRef.current.scrollTo === "function") {
+            const prefersReduced =
+              typeof window !== "undefined" &&
+              typeof window.matchMedia === "function" &&
+              window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+            scrollStageRef.current.scrollTo({ top: 0, behavior: prefersReduced ? "auto" : "smooth" });
+          }
+        }
+        return next;
+      });
+    },
+    [telemetry],
+  );
+
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    telemetry.trackViewEnter(activeStudio, mapStudioToFeatureArea(activeStudio, biMode));
+  }, [isAuthenticated, activeStudio, biMode, telemetry]);
+
+  useEffect(() => {
+    if (!isAuthenticated || (!errorBanner && !conflictMessage)) return;
+    telemetry.track({
+      eventType: "error",
+      studioId: telemetryStudioRef.current,
+      featureArea: mapStudioToFeatureArea(telemetryStudioRef.current, biMode),
+      action: conflictMessage ? "revision_conflict_banner" : "error_banner",
+      outcome: "error",
+      metadata: {
+        kind: conflictMessage ? "conflict_409" : "error_banner",
+      },
+    });
+  }, [isAuthenticated, errorBanner, conflictMessage, biMode, telemetry]);
 
   useEffect(() => {
     const prevId = activeDocIdRef.current;
@@ -651,9 +1112,8 @@ export function App() {
     }
   }
 
-  async function handleCreateBlankDocument(e: FormEvent) {
-    e.preventDefault();
-    if (readOnly || isCreatingDoc || !newDocTitle.trim()) return;
+  async function createDocumentRequest(payload: NewDocumentCreatePayload) {
+    if (readOnly || isCreatingDoc || !payload.title.trim()) return;
     if (!confirmDiscardUnsavedChanges("create a new document")) return;
     const epoch = sessionEpochRef.current;
     const controller = new AbortController();
@@ -662,20 +1122,24 @@ export function App() {
     setErrorBanner(null);
     setIsCreatingDoc(true);
     try {
+      const requestBody: Record<string, unknown> = {
+        title: payload.title.trim().normalize("NFC"),
+        language: payload.language,
+        layout: {
+          ...DEFAULT_PAGE_LAYOUT,
+          size: payload.size,
+          orientation: payload.orientation,
+        },
+      };
+      if (payload.templateId && payload.templateId !== "blank") {
+        requestBody.templateId = payload.templateId;
+      }
       const res = await fetch("/api/documents", {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json", ...apiHeaders },
         signal: controller.signal,
-        body: JSON.stringify({
-          title: newDocTitle.trim().normalize("NFC"),
-          language: newDocLanguage,
-          layout: {
-            ...DEFAULT_PAGE_LAYOUT,
-            size: newDocSize,
-            orientation: newDocOrientation,
-          },
-        }),
+        body: JSON.stringify(requestBody),
       });
       if (epoch !== sessionEpochRef.current) return;
       if (res.status === 401) {
@@ -686,10 +1150,12 @@ export function App() {
       const data = await safeReadJson(res);
       if (epoch !== sessionEpochRef.current) return;
       if (!res.ok) {
+        telemetry.failFlow("create_document", `http_${res.status}`);
         setNewDocError(formatApiErrorMessage(res, data, "Failed to create document."));
         return;
       }
       const created = data.document as StudioDocument;
+      telemetry.completeFlow("create_document", { language: payload.language });
       activeDocIdRef.current = created.documentId;
       setActiveDoc(created);
       clearDrafts();
@@ -698,6 +1164,7 @@ export function App() {
       setConflictMessage(null);
       setNewDocModalOpen(false);
       setNewDocTitle("");
+      setNewDocTemplateId("blank");
       setNewDocError(null);
       setDocOffset(0);
       await loadDocuments();
@@ -705,6 +1172,7 @@ export function App() {
       setStatusMessage(`Created '${created.title}' (${created.layout.size} ${created.layout.orientation}).`);
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") return;
+      telemetry.failFlow("create_document", "network_error");
       if (epoch === sessionEpochRef.current) {
         setNewDocError("Network error creating new document.");
       }
@@ -713,6 +1181,17 @@ export function App() {
         setIsCreatingDoc(false);
       }
     }
+  }
+
+  async function handleCreateBlankDocument(e: FormEvent, templateId?: string) {
+    e.preventDefault();
+    await createDocumentRequest({
+      title: newDocTitle,
+      language: newDocLanguage,
+      size: newDocSize,
+      orientation: newDocOrientation,
+      ...(templateId ? { templateId } : { templateId: newDocTemplateId }),
+    });
   }
 
   async function handleDocxFileSelected(e: ChangeEvent<HTMLInputElement>) {
@@ -849,6 +1328,7 @@ export function App() {
     mutationAbortRef.current = controller;
     setErrorBanner(null);
     setIsSaving(true);
+    telemetry.startFlow("save_document", "document_editor", "documents");
     try {
       // Serialize Tiptap JSON into canonical DocumentBlock[] strictly on Save (H24)
       const currentJson = editorDirty ? editorRef.current?.getCurrentTiptapJson() : null;
@@ -878,6 +1358,7 @@ export function App() {
       const data = await safeReadJson(res);
       if (epoch !== sessionEpochRef.current || activeDocIdRef.current !== targetDocId) return;
       if (res.status === 409) {
+        telemetry.failFlow("save_document", "revision_conflict_409");
         const msg = String(
           data.error ??
             `Revision conflict: expected rev ${activeDoc.revision}, but the document was modified elsewhere.`,
@@ -888,6 +1369,7 @@ export function App() {
       }
       if (res.ok) {
         const saved = data.document as StudioDocument;
+        telemetry.completeFlow("save_document", { revision: saved.revision });
         setActiveDoc(saved);
         if (editGenRef.current === saveStartGen) {
           clearDrafts();
@@ -898,12 +1380,14 @@ export function App() {
         if (epoch !== sessionEpochRef.current) return;
         setStatusMessage(`Saved revision ${saved.revision}.`);
       } else {
+        telemetry.failFlow("save_document", `http_${res.status}`);
         const msg = formatApiErrorMessage(res, data, "Save failed");
         setErrorBanner(msg);
         setStatusMessage(msg);
       }
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") return;
+      telemetry.failFlow("save_document", "network_error");
       if (epoch === sessionEpochRef.current && activeDocIdRef.current === targetDocId) {
         setErrorBanner("Network error saving document.");
       }
@@ -925,6 +1409,7 @@ export function App() {
     handleUnauthorized,
     clearDrafts,
     loadDocuments,
+    telemetry,
   ]);
 
   // Keyboard shortcut: Ctrl+S / Cmd+S to save current document (disabled when a modal dialog is active)
@@ -958,6 +1443,7 @@ export function App() {
       exportAbortRef.current = controller;
       setErrorBanner(null);
       setIsExporting(kind);
+      telemetry.startFlow(`export_${kind}`, "document_editor", "documents");
       setStatusMessage(kind === "docx" ? "Exporting DOCX snapshot..." : "Rendering PDF snapshot (HarfBuzz)...");
       try {
         const res = await fetch(`/api/documents/${encodeURIComponent(targetDoc.documentId)}/export/${kind}`, {
@@ -972,6 +1458,7 @@ export function App() {
           return;
         }
         if (!res.ok) {
+          telemetry.failFlow(`export_${kind}`, `http_${res.status}`);
           const data = await safeReadJson(res);
           if (epoch !== sessionEpochRef.current) return;
           const msg = formatApiErrorMessage(res, data, `${kind.toUpperCase()} export failed`);
@@ -988,9 +1475,11 @@ export function App() {
         a.click();
         // Defer object URL revocation so Safari & slow download managers finish streaming cleanly (M14)
         window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+        telemetry.completeFlow(`export_${kind}`, { revision: targetDoc.revision });
         setStatusMessage(`Exported ${kind.toUpperCase()} snapshot (rev ${targetDoc.revision}).`);
       } catch (err) {
         if (err instanceof DOMException && err.name === "AbortError") return;
+        telemetry.failFlow(`export_${kind}`, "network_error");
         if (epoch === sessionEpochRef.current) {
           setErrorBanner(`Network error during ${kind.toUpperCase()} export.`);
         }
@@ -1000,7 +1489,7 @@ export function App() {
         }
       }
     },
-    [activeDoc, canExport, isExporting, apiHeaders, handleUnauthorized],
+    [activeDoc, canExport, isExporting, apiHeaders, handleUnauthorized, telemetry],
   );
 
   const openHistory = useCallback(
@@ -1298,6 +1787,80 @@ export function App() {
     [clearDrafts, loadDocuments],
   );
 
+  const handleInsertLinkedMetric = useCallback(
+    async (metric: InsertLinkedMetricInput) => {
+      if (!activeDoc || readOnly) return;
+      const epoch = sessionEpochRef.current;
+      const targetDocId = activeDoc.documentId;
+      const metricBlock: DocumentBlock = {
+        id: `blk_metric_${Date.now().toString(36)}`,
+        type: "linked_metric_placeholder",
+        metric: {
+          datasetId: "finance_sales_lines",
+          datasetVersion: "v1",
+          metricId: metric.metricId,
+          metricVersion: "v1",
+          reportingPeriod: metric.period,
+          filterContext: {},
+          unit: "currency",
+          currency: "USD",
+          approvalStatus:
+            metric.approvalStatus === "published_snapshot" ? "published_snapshot" : "certified",
+          freshnessTimestamp: new Date().toISOString(),
+          mode: "live_draft",
+          displayLabel: metric.metricId,
+          cachedFormattedValue: metric.formattedValue,
+          calculationEngineVersion: "fin-pol-v1-bigint",
+          precisionPolicyId: "FIN-POL-V1",
+          status: "available",
+          ...(metric.bindingId ? { bindingId: metric.bindingId } : {}),
+        },
+      };
+      try {
+        const res = await fetch(`/api/documents/${encodeURIComponent(targetDocId)}`, {
+          method: "PUT",
+          credentials: "include",
+          headers: { "Content-Type": "application/json", ...apiHeaders },
+          body: JSON.stringify({
+            expectedRevision: activeDoc.revision,
+            title: activeDoc.title,
+            language: activeDoc.language,
+            layout: activeDoc.layout,
+            blocks: [...activeDoc.blocks, metricBlock],
+          }),
+        });
+        if (epoch !== sessionEpochRef.current || activeDocIdRef.current !== targetDocId) return;
+        if (res.status === 401) {
+          handleUnauthorized();
+          return;
+        }
+        const data = await safeReadJson(res);
+        if (res.status === 409) {
+          setConflictMessage(
+            String(data.error ?? "Revision conflict while inserting linked metric block."),
+          );
+          return;
+        }
+        if (!res.ok) {
+          setErrorBanner(formatApiErrorMessage(res, data, "Failed to insert linked metric"));
+          return;
+        }
+        const updated = data.document as StudioDocument;
+        activeDocIdRef.current = updated.documentId;
+        setActiveDoc(updated);
+        clearDrafts();
+        setEditorSyncVersion((v) => v + 1);
+        await loadDocuments();
+        setStatusMessage(`Inserted linked metric '${metric.metricId}' (${metric.formattedValue}).`);
+      } catch {
+        if (epoch === sessionEpochRef.current) {
+          setErrorBanner("Network error inserting linked metric.");
+        }
+      }
+    },
+    [activeDoc, readOnly, apiHeaders, handleUnauthorized, clearDrafts, loadDocuments],
+  );
+
   const handleCloseHistory = useCallback(() => {
     historyAbortRef.current?.abort();
     diffAbortRef.current?.abort();
@@ -1305,9 +1868,10 @@ export function App() {
   }, []);
 
   const handleCloseNewDocModal = useCallback(() => {
+    telemetry.abandonFlow("create_document", "modal_closed");
     setNewDocModalOpen(false);
     setNewDocError(null);
-  }, []);
+  }, [telemetry]);
 
   const effectiveActiveDoc = useMemo((): StudioDocument | null => {
     if (!activeDoc) return null;
@@ -1387,6 +1951,7 @@ export function App() {
               setActiveStudio("documents");
               setNewDocError(null);
               setNewDocModalOpen(true);
+              telemetry.startFlow("create_document", "document_editor", "documents");
               setMobileNavOpen(false);
             },
           },
@@ -1508,6 +2073,17 @@ export function App() {
         label: "Data & Analytics",
         shortTag: "DA",
         subHeaders: [
+          {
+            id: "data_explorer_studio",
+            label: "Data Analysis & Pivot",
+            badge: "Live",
+            active: activeStudio === "analytics" && biMode === "explorer",
+            onSelect: () => {
+              setActiveStudio("analytics");
+              setBiMode("explorer");
+              setMobileNavOpen(false);
+            },
+          },
           {
             id: "stage_profile",
             label: "Stage & Profile",
@@ -1671,6 +2247,16 @@ export function App() {
               setMobileNavOpen(false);
             },
           },
+          {
+            id: "ux_telemetry",
+            label: "UX Telemetry",
+            badge: "UX",
+            active: activeSubPanel === "admin_ux_telemetry",
+            onSelect: () => {
+              toggleSubPanel("admin_ux_telemetry");
+              setMobileNavOpen(false);
+            },
+          },
         ],
       },
     ];
@@ -1697,6 +2283,7 @@ export function App() {
     handleExport,
     toggleSubPanel,
     openHistory,
+    telemetry,
   ]);
 
   const titleReadOnlyTooltip = !canReadDocs
@@ -1707,20 +2294,99 @@ export function App() {
         ? "Read-only role (Viewer): title editing and saving are disabled."
         : "Read-only role active: title editing and saving are disabled.";
 
-  return (
-    <div className="app-shell">
-      {/* Zone 1: Master Top Header — Preserves the 4 Master Studio Headers in place */}
-      <header className="topbar">
+  const guidedOpenGroups = useMemo<Record<string, boolean>>(
+    () => ({
+      "Files & Docs": openFixedHeader === "files",
+      "Page & Style": openFixedHeader === "layout",
+      "Data & Analytics": openFixedHeader === "data",
+      Workflows: openFixedHeader === "workflows",
+      "Versions & Audit": openFixedHeader === "versions",
+      "Admin & Governance": openFixedHeader === "admin",
+    }),
+    [openFixedHeader],
+  );
+
+  const handleGuidedNavigateTarget = useCallback(
+    (dest: NavigationDestination) => {
+      if (dest.studioId && VALID_STUDIOS.has(dest.studioId as ActiveStudioId)) {
+        setActiveStudio(dest.studioId as ActiveStudioId);
+        if (dest.id === "analytics") {
+          setBiMode("powerbi");
+        }
+      }
+      if (dest.sidebarGroup) {
+        const headerId = SIDEBAR_GROUP_TO_HEADER_ID[dest.sidebarGroup];
+        if (headerId) {
+          setOpenFixedHeader(headerId);
+        }
+      }
+      if (dest.subPanelId) {
+        setActiveSubPanel(dest.subPanelId as WorkspaceUtilityPanelId);
+      }
+      if (dest.modalId === "new-document" && !readOnly) {
+        setNewDocError(null);
+        setNewDocModalOpen(true);
+      } else if (dest.modalId === "feedback-drawer") {
+        setFeedbackOpen(true);
+      }
+      if (dest.id === "embedded-mcp") {
+        setOpenMcpSignal((n) => n + 1);
+      }
+      setMobileNavOpen(false);
+    },
+    [readOnly],
+  );
+
+  const shellContent = (
+    <div
+      className="app-shell"
+      data-command-palette-active={isAuthenticated ? "true" : undefined}
+    >
+      {ambientOrbs && !ORB_SUPPRESSED_THEMES.has(theme) && (
+        <div className="pm-ambient-orbs pm-liquid-ambient-orbs" aria-hidden="true">
+          <span className="pm-orb pm-orb-1" />
+          <span className="pm-orb pm-orb-2" />
+          <span className="pm-orb pm-orb-3" />
+        </div>
+      )}
+
+      <CursorReactivityController
+        motionSpeed={motionSpeed}
+        reducedMotion={reducedMotion}
+        highContrast={highContrast}
+      />
+
+      {/* Zone 1: Master Top Header — Preserves the 4 Master Studio Headers + Appearance */}
+      <header className="topbar" data-ai-component-id="topbar">
         <div className="brand">
+          <svg
+            width="22"
+            height="22"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.7"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+            className="brand-mark-svg"
+          >
+            <rect x="3" y="3" width="18" height="18" rx="4" />
+            <path d="M8 9h8" />
+            <path d="M8 13h5" />
+            <path d="M8 17h8" />
+          </svg>
           <h1 className="brand-title">AI Office Suite</h1>
           <span className="badge">
             {authMode === "jwt-pg" ? "JWT + PG RLS" : "Stage 1–3 Prototype"}
           </span>
         </div>
 
-        <nav className="studio-tabs" aria-label="Workspace Studios">
+        <nav className="studio-tabs" data-ai-component-id="studio-tabs" aria-label="Workspace Studios">
           <button
             type="button"
+            data-tour-id="studio-tab-documents"
+            data-testid="studio-tab-documents"
             className={`studio-tab ${activeStudio === "documents" ? "active" : ""}`}
             aria-current={activeStudio === "documents" ? "page" : undefined}
             onClick={() => setActiveStudio("documents")}
@@ -1735,29 +2401,132 @@ export function App() {
               <div key={studio.studioId} className="studio-tab-wrap">
                 <button
                   type="button"
-                  className={`studio-tab studio-tab-gated ${isActive ? "active" : ""}`}
+                  data-tour-id={`studio-tab-${tabId}`}
+                  data-testid={`studio-tab-${tabId}`}
+                  className={`studio-tab ${isActive ? "active" : ""}`}
                   aria-current={isActive ? "page" : undefined}
                   aria-describedby={descId}
-                  aria-description="Planned — Local Stage 1–3 engine verified; interactive studio UI planned for S2/S3"
-                  title="Local Stage 1–3 engine verified; interactive studio UI planned for S2/S3"
+                  aria-description="Planned in Stage 1 roadmap — Live Interactive Studio UI active"
+                  title="Live Interactive Studio UI (M5/M6)"
                   onClick={() => setActiveStudio(tabId)}
                 >
                   <span>{studioLabelMap[studio.studioId] ?? studio.studioId}</span>
-                  <span className="studio-tab-tag" aria-hidden="true">
-                    Planned
+                  <span className="studio-tab-tag studio-tab-tag-live" aria-hidden="true">
+                    Live
                   </span>
                 </button>
                 <span id={descId} className="visually-hidden">
-                  Planned — Local Stage 1–3 engine verified; interactive studio UI planned for S2/S3
+                  Planned in Stage 1 roadmap — Live Interactive Studio UI active
                 </span>
               </div>
             );
           })}
+          <button
+            type="button"
+            data-tour-id="studio-tab-appearance"
+            data-testid="studio-tab-appearance"
+            className={`studio-tab ${activeStudio === "appearance" ? "active" : ""}`}
+            aria-current={activeStudio === "appearance" ? "page" : undefined}
+            onClick={() => setActiveStudio("appearance")}
+          >
+            Appearance
+          </button>
         </nav>
 
         <div className="topbar-controls">
+          <div className="theme-switcher" role="group" aria-label="Color theme">
+            {(["light", "dark", "system"] as const).map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                className={`theme-switcher-btn ${themeMode === mode ? "is-active" : ""}`}
+                aria-pressed={themeMode === mode}
+                onClick={() => setThemeMode(mode)}
+              >
+                {mode === "light" ? "Light" : mode === "dark" ? "Dark" : "System"}
+              </button>
+            ))}
+          </div>
+
+          <div className="pm-theme-menu-wrap" ref={themeMenuRef}>
+            <button
+              type="button"
+              className={`btn btn-compact pm-theme-menu-trigger ${themeMenuOpen ? "is-active" : ""}`}
+              aria-expanded={themeMenuOpen}
+              aria-label="Open 24-Theme and Dual-Color Menu"
+              onClick={() => setThemeMenuOpen((v) => !v)}
+              title="Quick switch 24 themes and dual palette"
+            >
+              <span
+                className="pm-theme-trigger-swatch"
+                style={{ backgroundColor: secondaryColor }}
+                aria-hidden="true"
+              />
+              <span>{presetName}</span>
+            </button>
+
+            {themeMenuOpen && (
+              <div
+                className="pm-theme-popover"
+                role="dialog"
+                aria-label="Quick Theme and Color Menu"
+              >
+                <div className="pm-theme-popover-head">
+                  <strong>24 Themes &amp; Dual Palette</strong>
+                  <button
+                    type="button"
+                    className="btn btn-compact"
+                    onClick={() => {
+                      setThemeMenuOpen(false);
+                      setActiveStudio("appearance");
+                    }}
+                  >
+                    Open Full Studio
+                  </button>
+                </div>
+
+                <div className="pm-theme-preset-list" role="group" aria-label="24 Theme Presets">
+                  {THEME_DEFINITIONS.map((def) => {
+                    const selected = theme === def.id;
+                    const customOverride = themeColors[def.id];
+                    const hasCustom = Boolean(customOverride?.primary || customOverride?.secondary);
+                    return (
+                      <button
+                        key={def.id}
+                        type="button"
+                        className={`pm-popover-preset-btn ${selected ? "is-selected" : ""}`}
+                        aria-pressed={selected}
+                        onClick={() => setTheme(def.id)}
+                      >
+                        <span
+                          className="pm-theme-trigger-swatch"
+                          style={{ backgroundColor: def.accent }}
+                          aria-hidden="true"
+                        />
+                        <span>{def.name}</span>
+                        {hasCustom && <span className="pm-theme-custom-dot" aria-hidden="true" />}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <ThemeColorEditor variant="compact" />
+              </div>
+            )}
+          </div>
+
+          {isAuthenticated && (
+            <AuthenticatedTopbarExtras
+              effectiveRole={effectiveRole}
+              commandPaletteOpen={commandPaletteOpen}
+              onToggleCommandPalette={() => setCommandPaletteOpen((v) => !v)}
+              onOpenFeedback={() => setFeedbackOpen(true)}
+            />
+          )}
+
           <button
             type="button"
+            data-tour-id="mobile-nav-toggle"
             className="btn mobile-nav-toggle"
             aria-expanded={mobileNavOpen}
             aria-controls="workspace-left-rail"
@@ -1779,6 +2548,10 @@ export function App() {
           </button>
         </div>
       </header>
+
+      {isAuthenticated && (
+        <ResolutionBanner onOpenAppearance={() => setActiveStudio("appearance")} />
+      )}
 
       {errorBanner && (
         <div className="banner-error banner-bar" role="alert">
@@ -1831,8 +2604,30 @@ export function App() {
           </div>
         </main>
       ) : authMode === "jwt-pg" && !sessionActor ? (
-        <main className="canvas-area">
-          <form className="auth-card" onSubmit={(e) => void handleLogin(e)}>
+        <main className="canvas-area pm-auth-shell">
+          <form className="auth-card glass-auth-card" onSubmit={(e) => void handleLogin(e)}>
+            <div className="pm-auth-brand">
+              <svg
+                width="28"
+                height="28"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.7"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <rect x="3" y="3" width="18" height="18" rx="5" />
+                <path d="M8 9h8" />
+                <path d="M8 13h5" />
+                <path d="M8 17h8" />
+              </svg>
+              <div>
+                <strong>AI Office Suite</strong>
+                <small>Enterprise Workspace · Liquid Glass Shell</small>
+              </div>
+            </div>
             <h2 className="auth-card-title">Sign In (PostgreSQL RLS Session)</h2>
             <p className="auth-card-subtitle">
               Authenticates via HttpOnly <code>aios_session</code> cookie with CSRF protection and tenant isolation.
@@ -1904,6 +2699,15 @@ export function App() {
             openHeaderId={openFixedHeader}
             onToggleHeader={setOpenFixedHeader}
             mobileOpen={mobileNavOpen}
+            collapsed={railCollapsed}
+            onToggleCollapse={() => setRailCollapsed((v) => !v)}
+            appearanceActive={activeStudio === "appearance"}
+            onOpenAppearance={() => {
+              setActiveStudio("appearance");
+              setMobileNavOpen(false);
+            }}
+            onOpenFeedback={() => setFeedbackOpen(true)}
+            onOpenCommandPalette={() => setCommandPaletteOpen(true)}
           />
 
           {/* Optional Left Document Explorer (toggled via Files & Docs -> All Documents) */}
@@ -2016,126 +2820,289 @@ export function App() {
           )}
 
           {/* Zone 3: Center Workspace (Studio Canvas + Contextual Sub-Panels + Integrated AI & Voice Dock) */}
-          <main className="center-workspace" aria-label="Center Workspace">
-            <div ref={scrollStageRef} className="workspace-scroll-stage">
-              <WorkspaceSubPanel
-                panelId={activeSubPanel}
-                onClose={() => setActiveSubPanel(null)}
-                authMode={authMode}
-                sessionActor={sessionActor}
-                prototypeRole={prototypeRole}
-                readOnly={readOnly}
-                activeDoc={effectiveActiveDoc}
-                apiHeaders={apiHeaders}
-                onRoleChange={handlePrototypeRoleChange}
-                onLogout={handleLogout}
-                onLayoutChange={handleLayoutDraftChange}
-                onLanguageChange={handleLanguageDraftChange}
-                onUnauthorized={handleUnauthorized}
-              />
+          <main
+            className="center-workspace"
+            aria-label="Center Workspace"
+            data-ai-component-id="workspace-main"
+          >
+            <div ref={scrollStageRef} id="workspace-scroll-stage" className="workspace-scroll-stage">
+              {activeSubPanel && (
+                <div
+                  data-ai-component-id="workspace-subpanel"
+                  data-tour-id="workspace-subpanel"
+                  data-testid="workspace-subpanel"
+                >
+                  <WorkspaceSubPanel
+                    panelId={activeSubPanel}
+                    onClose={() => setActiveSubPanel(null)}
+                    authMode={authMode}
+                    sessionActor={sessionActor}
+                    prototypeRole={prototypeRole}
+                    readOnly={readOnly}
+                    activeDoc={effectiveActiveDoc}
+                    apiHeaders={apiHeaders}
+                    onRoleChange={handlePrototypeRoleChange}
+                    onLogout={handleLogout}
+                    onLayoutChange={handleLayoutDraftChange}
+                    onLanguageChange={handleLanguageDraftChange}
+                    onInsertLinkedMetric={handleInsertLinkedMetric}
+                    onDocumentUpdated={handleAiDocumentUpdated}
+                    onUnauthorized={handleUnauthorized}
+                  />
+                </div>
+              )}
 
               {activeStudio === "documents" ? (
-                effectiveActiveDoc && activeDoc ? (
-                  <>
-                    <div className="doc-meta-bar" aria-label="Document Settings">
-                      <input
-                        type="text"
-                        maxLength={200}
-                        className="input-field"
-                        disabled={readOnly}
-                        aria-label="Document title"
-                        title={readOnly ? titleReadOnlyTooltip : "Edit document title"}
-                        value={effectiveActiveDoc.title}
-                        onChange={(e) => handleTitleDraftChange(e.target.value)}
-                      />
-                      <span className="meta-caption">
-                        Rev {effectiveActiveDoc.revision} · {effectiveActiveDoc.language} ·{" "}
-                        {effectiveActiveDoc.layout.size} {effectiveActiveDoc.layout.orientation}
-                      </span>
-                      {readOnly && <span className="badge badge-readonly">Read-Only ({effectiveRole})</span>}
-                      {isExporting && (
-                        <span className="badge badge-warn" role="status">
-                          {isExporting === "docx" ? "Exporting DOCX..." : "Rendering PDF..."}
+                <div
+                  data-ai-component-id="document-canvas"
+                  data-tour-id="document-canvas"
+                  data-testid="document-canvas"
+                  data-authoring-clarity="true"
+                  data-cursor-ignore="true"
+                  className="pm-studio-stage-wrap"
+                >
+                  {effectiveActiveDoc && activeDoc ? (
+                    <>
+                      <div className="doc-meta-bar" aria-label="Document Settings">
+                        <input
+                          type="text"
+                          maxLength={200}
+                          className="input-field"
+                          disabled={readOnly}
+                          aria-label="Document title"
+                          title={readOnly ? titleReadOnlyTooltip : "Edit document title"}
+                          value={effectiveActiveDoc.title}
+                          onChange={(e) => handleTitleDraftChange(e.target.value)}
+                        />
+                        <span className="meta-caption">
+                          Rev {effectiveActiveDoc.revision} · {effectiveActiveDoc.language} ·{" "}
+                          {effectiveActiveDoc.layout.size} {effectiveActiveDoc.layout.orientation}
                         </span>
-                      )}
-                      <button
-                        type="button"
-                        className="btn primary btn-compact"
-                        disabled={readOnly || !hasUnsavedChanges || isSaving || !effectiveActiveDoc.title.trim()}
-                        title={
-                          readOnly
-                            ? titleReadOnlyTooltip
-                            : !effectiveActiveDoc.title.trim()
-                              ? "Document title cannot be empty."
-                              : !hasUnsavedChanges
-                                ? "No unsaved changes to save."
-                                : isSaving
-                                  ? "Saving changes..."
-                                  : "Save current changes (Ctrl+S / Cmd+S)"
+                        {readOnly && <span className="badge badge-readonly">Read-Only ({effectiveRole})</span>}
+                        {isExporting && (
+                          <span className="badge badge-warn" role="status">
+                            {isExporting === "docx" ? "Exporting DOCX..." : "Rendering PDF..."}
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          className="btn primary btn-compact"
+                          disabled={readOnly || !hasUnsavedChanges || isSaving || !effectiveActiveDoc.title.trim()}
+                          title={
+                            readOnly
+                              ? titleReadOnlyTooltip
+                              : !effectiveActiveDoc.title.trim()
+                                ? "Document title cannot be empty."
+                                : !hasUnsavedChanges
+                                  ? "No unsaved changes to save."
+                                  : isSaving
+                                    ? "Saving changes..."
+                                    : "Save current changes (Ctrl+S / Cmd+S)"
+                          }
+                          onClick={() => void handleSave()}
+                        >
+                          {isSaving ? "Saving..." : `Save${hasUnsavedChanges ? " *" : ""}`}
+                        </button>
+                      </div>
+                      <ErrorBoundary
+                        scopeLabel="Document Editor"
+                        onErrorCaptured={(scope, errorName) =>
+                          telemetry.track({
+                            eventType: "error",
+                            studioId: "documents",
+                            featureArea: "document_editor",
+                            action: "render_error_boundary",
+                            outcome: "error",
+                            metadata: { scope, errorName },
+                          })
                         }
-                        onClick={() => void handleSave()}
                       >
-                        {isSaving ? "Saving..." : `Save${hasUnsavedChanges ? " *" : ""}`}
-                      </button>
+                        <DocumentEditor
+                          key={activeDoc.documentId}
+                          ref={editorRef}
+                          document={effectiveActiveDoc}
+                          tiptapContent={tiptapContent}
+                          readOnly={readOnly}
+                          effectiveRole={effectiveRole}
+                          syncVersion={editorSyncVersion}
+                          resolvedTheme={resolvedThemeMode}
+                          paperSurface={paperSurface}
+                          onTogglePaperSurface={() =>
+                            setPaperSurface((prev) => (prev === "print" ? "theme" : "print"))
+                          }
+                          onDirtyChange={setEditorDirty}
+                          onEditMutation={handleEditMutation}
+                          onSelectionChange={handleSelectionChange}
+                        />
+                      </ErrorBoundary>
+                    </>
+                  ) : (
+                    <div className="preview-card welcome-card">
+                      <strong>Welcome to AI Office Suite</strong>
+                      <span>
+                        Click <strong>Files &amp; Docs</strong> in the left fixed-header rail to create a blank document,
+                        import a <code>.docx</code> file, or load the bilingual English &amp; Khmer report.
+                      </span>
                     </div>
-                    <ErrorBoundary scopeLabel="Document Editor">
-                      <DocumentEditor
-                        key={activeDoc.documentId}
-                        ref={editorRef}
-                        document={effectiveActiveDoc}
-                        tiptapContent={tiptapContent}
+                  )}
+                </div>
+              ) : activeStudio === "spreadsheets" ? (
+                <div
+                  data-ai-component-id="spreadsheet-studio"
+                  data-tour-id="spreadsheet-studio"
+                  data-testid="spreadsheet-studio"
+                  data-authoring-clarity="true"
+                  data-cursor-ignore="true"
+                  className="pm-studio-stage-wrap"
+                >
+                  <ErrorBoundary
+                    scopeLabel="Spreadsheet Studio"
+                    onErrorCaptured={(scope, errorName) =>
+                      telemetry.track({
+                        eventType: "error",
+                        studioId: "spreadsheets",
+                        featureArea: "spreadsheet_studio",
+                        action: "render_error_boundary",
+                        outcome: "error",
+                        metadata: { scope, errorName },
+                      })
+                    }
+                  >
+                    <Suspense
+                      fallback={
+                        <div className="preview-card studio-panel-shell" role="status">
+                          Loading studio...
+                        </div>
+                      }
+                    >
+                      <LazySpreadsheetStudio
                         readOnly={readOnly}
                         effectiveRole={effectiveRole}
-                        syncVersion={editorSyncVersion}
-                        onDirtyChange={setEditorDirty}
-                        onEditMutation={handleEditMutation}
-                        onSelectionChange={handleSelectionChange}
+                        apiHeaders={apiHeaders}
+                        onUnauthorized={handleUnauthorized}
+                        onStatusMessage={setStatusMessage}
                       />
-                    </ErrorBoundary>
-                  </>
-                ) : (
-                  <div className="preview-card welcome-card">
-                    <strong>Welcome to AI Office Suite</strong>
-                    <span>
-                      Click <strong>Files &amp; Docs</strong> in the left fixed-header rail to create a blank document,
-                      import a <code>.docx</code> file, or load the bilingual English &amp; Khmer report.
-                    </span>
-                  </div>
-                )
+                    </Suspense>
+                  </ErrorBoundary>
+                </div>
+              ) : activeStudio === "presentations" ? (
+                <div
+                  data-ai-component-id="presentation-studio"
+                  data-tour-id="presentation-studio"
+                  data-testid="presentation-studio"
+                  data-authoring-clarity="true"
+                  data-cursor-ignore="true"
+                  className="pm-studio-stage-wrap"
+                >
+                  <ErrorBoundary
+                    scopeLabel="Presentation Studio"
+                    onErrorCaptured={(scope, errorName) =>
+                      telemetry.track({
+                        eventType: "error",
+                        studioId: "presentations",
+                        featureArea: "presentation_studio",
+                        action: "render_error_boundary",
+                        outcome: "error",
+                        metadata: { scope, errorName },
+                      })
+                    }
+                  >
+                    <Suspense
+                      fallback={
+                        <div className="preview-card studio-panel-shell" role="status">
+                          Loading studio...
+                        </div>
+                      }
+                    >
+                      <LazyPresentationStudio
+                        readOnly={readOnly}
+                        effectiveRole={effectiveRole}
+                        apiHeaders={apiHeaders}
+                        onUnauthorized={handleUnauthorized}
+                        onStatusMessage={setStatusMessage}
+                      />
+                    </Suspense>
+                  </ErrorBoundary>
+                </div>
+              ) : activeStudio === "analytics" ? (
+                <ErrorBoundary
+                  scopeLabel="Intelligence BI Studio"
+                  onErrorCaptured={(scope, errorName) =>
+                    telemetry.track({
+                      eventType: "error",
+                      studioId: "analytics",
+                      featureArea: "powerbi_studio",
+                      action: "render_error_boundary",
+                      outcome: "error",
+                      metadata: { scope, errorName },
+                    })
+                  }
+                >
+                  <Suspense
+                    fallback={
+                      <div className="preview-card studio-panel-shell" role="status">
+                        Loading studio...
+                      </div>
+                    }
+                  >
+                    <LazyBiStudio
+                      readOnly={readOnly}
+                      effectiveRole={effectiveRole}
+                      apiHeaders={apiHeaders}
+                      onUnauthorized={handleUnauthorized}
+                      onStatusMessage={setStatusMessage}
+                      mode={biMode}
+                      onModeChange={setBiMode}
+                      themeMode={resolvedThemeMode}
+                    />
+                  </Suspense>
+                </ErrorBoundary>
               ) : (
-                <div className="preview-card studio-engine-card">
-                  <div className="panel-header-row">
-                    <strong>
-                      {activeStudio === "spreadsheets" && "Spreadsheet Studio (SS-00 Local Engine Verified · S2 UI Gated)"}
-                      {activeStudio === "presentations" && "Presentation Studio (PS-00 Local Engine Verified · S3 UI Gated)"}
-                      {activeStudio === "analytics" && "Intelligence Studio BI (BI-00 Local Engine Verified · S3 UI Gated)"}
-                    </strong>
-                    <span className="badge badge-warn">Engine Verified · UI Gated</span>
-                  </div>
-                  <p className="muted-text">
-                    {activeStudio === "spreadsheets" &&
-                      "Deterministic 19-function prototype evaluator, protected formula guards, exceljs XLSX round-trip, and OWASP CSV safety are verified in tests/d1-spreadsheet-feasibility.test.ts. Production grid selection (Univer vs Handsontable+HyperFormula) awaits TF-03 / APPROVAL-04."}
-                    {activeStudio === "presentations" &&
-                      "Canonical StudioPresentation model, pptxgenjs native OOXML export, speaker-note disclosure controls (RC-T03), keyboard delivery order (RC-T04), and HarfBuzz PDF rendering are verified in tests/g1-ps00-presentation-feasibility.test.ts. Interactive slide editor is scheduled for Milestone S3."}
-                    {activeStudio === "analytics" &&
-                      "Shared ChartSpec, Apache ECharts SSR visuals, DataScopePolicy row/column isolation, and FIN-POL-V1 cross-studio reconciliation ($150k Net Sales / $40k Operating Profit / 26.67% Margin) are verified in tests/g1-bi00-intelligence-feasibility.test.ts. Interactive BI canvas is scheduled for Milestone S3."}
-                  </p>
-                  <div className="row-actions">
-                    <button
-                      type="button"
-                      className="btn primary"
-                      onClick={() => setActiveStudio("documents")}
+                <div
+                  data-ai-component-id="appearance-studio"
+                  data-tour-id="appearance-studio"
+                  data-testid="appearance-studio"
+                >
+                  <ErrorBoundary
+                    scopeLabel="Appearance & Design Studio"
+                    onErrorCaptured={(scope, errorName) =>
+                      telemetry.track({
+                        eventType: "error",
+                        studioId: "appearance",
+                        featureArea: "appearance_studio",
+                        action: "render_error_boundary",
+                        outcome: "error",
+                        metadata: { scope, errorName },
+                      })
+                    }
+                  >
+                    <Suspense
+                      fallback={
+                        <div className="preview-card studio-panel-shell" role="status">
+                          Loading studio...
+                        </div>
+                      }
                     >
-                      Return to Document Studio
-                    </button>
-                    <button
-                      type="button"
-                      className="btn"
-                      onClick={() => setActiveSubPanel("certified_metrics")}
-                    >
-                      Inspect Certified FIN-POL-V1 Metrics
-                    </button>
-                  </div>
+                      <LazyAppearanceStudio
+                        thinkingMotionSlot={
+                          <ThinkingMotionStudio
+                            theme={resolvedThemeMode}
+                            accentPrimary={primaryColor}
+                            accentSecondary={secondaryColor}
+                            workspaceMotionSpeed={motionSpeed}
+                          />
+                        }
+                        apiHeaders={apiHeaders}
+                        onUnauthorized={handleUnauthorized}
+                        onBackToWorkspace={() => setActiveStudio("documents")}
+                        onOpenPreferences={() => {
+                          setActiveStudio("documents");
+                          setOpenFixedHeader("admin");
+                          toggleSubPanel("admin_rbac");
+                        }}
+                      />
+                    </Suspense>
+                  </ErrorBoundary>
                 </div>
               )}
             </div>
@@ -2155,9 +3122,12 @@ export function App() {
                 selectionStartOffset={selection.startOffset}
                 selectionEndOffset={selection.endOffset}
                 onDocumentUpdated={handleAiDocumentUpdated}
+                onDocumentApplied={handleAiDocumentUpdated}
                 onRevisionConflict={setConflictMessage}
                 onUnauthorized={handleUnauthorized}
                 apiHeaders={apiHeaders}
+                themeMode={resolvedThemeMode}
+                openMcpSignal={openMcpSignal}
               />
             )}
           </main>
@@ -2173,18 +3143,68 @@ export function App() {
         </span>
       </footer>
 
+      <UndoToastHUD />
+
+      {isAuthenticated && (
+        <AuthenticatedWorkspaceOverlays
+          effectiveRole={effectiveRole}
+          activeStudio={activeStudio}
+          apiHeaders={apiHeaders}
+          commandPaletteOpen={commandPaletteOpen}
+          feedbackOpen={feedbackOpen}
+          onCloseCommandPalette={() => setCommandPaletteOpen(false)}
+          onRequestOpenCommandPalette={() => setCommandPaletteOpen(true)}
+          onCloseFeedback={() => setFeedbackOpen(false)}
+          onSwitchStudio={(studio) => {
+            setActiveStudio(studio);
+            setMobileNavOpen(false);
+          }}
+          onToggleEmbeddedMcp={() => {
+            setActiveStudio("documents");
+            setOpenMcpSignal((n) => n + 1);
+          }}
+          onOpenNewDocument={() => {
+            if (!readOnly) {
+              setActiveStudio("documents");
+              setNewDocError(null);
+              setNewDocModalOpen(true);
+              telemetry.startFlow("create_document", "document_editor", "documents");
+            }
+          }}
+          onOpenNewPowerBiDashboard={() => {
+            setActiveStudio("analytics");
+            setBiMode("powerbi");
+          }}
+          onOpenDataExplorer={() => {
+            setActiveStudio("analytics");
+            setBiMode("explorer");
+          }}
+          onOpenUxTelemetry={() => {
+            setOpenFixedHeader("admin");
+            toggleSubPanel("admin_ux_telemetry");
+            setMobileNavOpen(false);
+          }}
+          onOpenFeedbackDrawer={() => setFeedbackOpen(true)}
+          onUnauthorized={handleUnauthorized}
+        />
+      )}
+
       {newDocModalOpen && (
         <NewDocumentModal
           title={newDocTitle}
           language={newDocLanguage}
           size={newDocSize}
           orientation={newDocOrientation}
+          templateId={newDocTemplateId}
           isCreating={isCreatingDoc}
           errorMessage={newDocError}
+          apiHeaders={apiHeaders}
           onTitleChange={setNewDocTitle}
           onLanguageChange={setNewDocLanguage}
           onSizeChange={setNewDocSize}
           onOrientationChange={setNewDocOrientation}
+          onTemplateIdChange={setNewDocTemplateId}
+          onCreate={createDocumentRequest}
           onSubmit={handleCreateBlankDocument}
           onClose={handleCloseNewDocModal}
         />
@@ -2219,5 +3239,31 @@ export function App() {
         </Suspense>
       )}
     </div>
+  );
+
+  if (!isAuthenticated) {
+    return <UxTelemetryProvider value={telemetry}>{shellContent}</UxTelemetryProvider>;
+  }
+
+  return (
+    <UxTelemetryProvider value={telemetry}>
+      <GuidedNavigationProvider
+        role={effectiveRole}
+        activeStudio={activeStudio}
+        activeSubPanel={activeSubPanel}
+        openGroups={guidedOpenGroups}
+        isMobileNavOpen={mobileNavOpen}
+        onNavigateTarget={handleGuidedNavigateTarget}
+      >
+        <AIVisualEditorProvider
+          role={effectiveRole}
+          apiHeaders={apiHeaders}
+          activeRoute={`/${activeStudio}`}
+          onUnauthorized={handleUnauthorized}
+        >
+          {shellContent}
+        </AIVisualEditorProvider>
+      </GuidedNavigationProvider>
+    </UxTelemetryProvider>
   );
 }

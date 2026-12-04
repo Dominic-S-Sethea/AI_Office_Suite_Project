@@ -5,6 +5,9 @@ import type {
   StudioDocument,
 } from "@ai-office-suite/shared-contracts";
 import { formatApiErrorMessage, safeReadJson } from "../lib/apiClient.ts";
+import { useOptionalTheme } from "../theme/ThemeProvider.tsx";
+import { ThinkingBlock } from "./thinkingMotion/ThinkingBlock.tsx";
+import { ThinkingIndicator } from "./thinkingMotion/ThinkingIndicator.tsx";
 
 interface AiVoicePanelProps {
   documentId: string;
@@ -17,12 +20,85 @@ interface AiVoicePanelProps {
   selectionStartOffset?: number;
   selectionEndOffset?: number;
   onDocumentUpdated: (updatedDoc?: StudioDocument) => Promise<void> | void;
+  onDocumentApplied?: (updatedDoc?: StudioDocument) => Promise<void> | void;
   onRevisionConflict?: (message: string) => void;
   onUnauthorized?: () => void;
   apiHeaders: Record<string, string>;
   variant?: "panel" | "dock";
   defaultCompact?: boolean;
+  themeMode?: "dark" | "light";
+  openMcpSignal?: number;
 }
+
+interface EmbeddedMcpToolSummary {
+  name: string;
+  description: string;
+  category?: string;
+  studio?: string;
+  readOnly?: boolean;
+  requiresApproval?: boolean;
+  requiredScope?: string;
+  annotations?: {
+    readOnlyHint?: boolean;
+    destructiveHint?: boolean;
+    idempotentHint?: boolean;
+    openWorldHint?: boolean;
+  };
+}
+
+function isMcpToolReadOnly(tool: EmbeddedMcpToolSummary | undefined): boolean {
+  if (!tool) return true;
+  if (typeof tool.readOnly === "boolean") return tool.readOnly;
+  if (typeof tool.annotations?.readOnlyHint === "boolean") return tool.annotations.readOnlyHint;
+  return !tool.name.startsWith("plan_");
+}
+
+function doesMcpToolRequireApproval(tool: EmbeddedMcpToolSummary | undefined): boolean {
+  if (!tool) return false;
+  if (typeof tool.requiresApproval === "boolean") return tool.requiresApproval;
+  return !isMcpToolReadOnly(tool);
+}
+
+interface EmbeddedMcpTraceStep {
+  tool?: string;
+  step?: string;
+  durationMs?: number;
+  outcome?: string;
+  status?: string;
+}
+
+interface EmbeddedMcpConnectorItem {
+  connectorId: string;
+  name: string;
+  endpointUrl: string;
+  transport: string;
+  enabled: boolean;
+  authMode?: string;
+}
+
+const DEFAULT_INSPECT_TOOLS: EmbeddedMcpToolSummary[] = [
+  {
+    name: "get_document_outline",
+    description: "Inspect document headings and block structure (read-only).",
+    category: "document_read",
+    studio: "documents",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: "get_document",
+    description: "Read full structured document metadata and blocks.",
+    category: "document_read",
+    studio: "documents",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: "search_documents_content",
+    description: "Search across workspace documents for matching phrases.",
+    category: "document_read",
+    studio: "documents",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+];
 
 function AiVoicePanelInner({
   documentId,
@@ -35,12 +111,18 @@ function AiVoicePanelInner({
   selectionStartOffset,
   selectionEndOffset,
   onDocumentUpdated,
+  onDocumentApplied,
   onRevisionConflict,
   onUnauthorized,
   apiHeaders,
   variant = "panel",
   defaultCompact = false,
+  themeMode,
+  openMcpSignal = 0,
 }: AiVoicePanelProps) {
+  const themeCtx = useOptionalTheme();
+  const effectiveThemeMode: "dark" | "light" =
+    themeMode ?? themeCtx?.resolvedThemeMode ?? "dark";
   const [expanded, setExpanded] = useState(!defaultCompact);
   const [inputLanguage, setInputLanguage] = useState<"en" | "km">("en");
   const [outputLanguage, setOutputLanguage] = useState<"match" | "en" | "km">("match");
@@ -56,6 +138,23 @@ function AiVoicePanelInner({
   const [recognitionMeta, setRecognitionMeta] = useState<SpeechRecognitionResult | null>(null);
   const [proposal, setProposal] = useState<DocumentOperationProposal | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [mcpExpanded, setMcpExpanded] = useState(false);
+  const [mcpToolsLoading, setMcpToolsLoading] = useState(false);
+  const [mcpTools, setMcpTools] = useState<EmbeddedMcpToolSummary[]>(DEFAULT_INSPECT_TOOLS);
+  const [mcpExternalEnabled, setMcpExternalEnabled] = useState(false);
+  const [mcpSelectedTool, setMcpSelectedTool] = useState("get_document_outline");
+  const [mcpQuery, setMcpQuery] = useState("");
+  const [mcpPlanCommand, setMcpPlanCommand] = useState("");
+  const [mcpBusy, setMcpBusy] = useState(false);
+  const [mcpInspectResult, setMcpInspectResult] = useState<unknown>(null);
+  const [mcpTrace, setMcpTrace] = useState<EmbeddedMcpTraceStep[]>([]);
+  const [mcpPlanProposal, setMcpPlanProposal] = useState<DocumentOperationProposal | null>(null);
+  const [mcpPlanPreview, setMcpPlanPreview] = useState<unknown>(null);
+  const [mcpConnectors, setMcpConnectors] = useState<EmbeddedMcpConnectorItem[]>([]);
+  const [mcpConnectorName, setMcpConnectorName] = useState("");
+  const [mcpConnectorUrl, setMcpConnectorUrl] = useState("");
+  const [mcpPolicyBanner, setMcpPolicyBanner] = useState<string | null>(null);
+  const [mcpNotice, setMcpNotice] = useState<string | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const requestAbortRef = useRef<AbortController | null>(null);
@@ -76,6 +175,9 @@ function AiVoicePanelInner({
     setIsApplying(false);
     setProposal(null);
     setErrorMsg(null);
+    setMcpPlanProposal(null);
+    setMcpPlanPreview(null);
+    setMcpPolicyBanner(null);
   }, [documentId, revision]);
 
   // Stop active microphone capture and cancel pending mic requests when role becomes readOnly or document switches
@@ -100,12 +202,18 @@ function AiVoicePanelInner({
     }
   }, [readOnly]);
 
-  // Ctrl+K / Cmd+K focuses the integrated Workspace AI Dock
+  // Ctrl+K / Cmd+K focuses the integrated Workspace AI Dock when Command Palette is not active
   useEffect(() => {
     if (variant !== "dock") return;
     function onGlobalKeyDown(e: KeyboardEvent) {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-        if (document.querySelector('[aria-modal="true"]')) return;
+        if (
+          e.defaultPrevented ||
+          document.querySelector('[aria-modal="true"]') ||
+          document.querySelector('[data-command-palette-active="true"]')
+        ) {
+          return;
+        }
         e.preventDefault();
         setExpanded(true);
         textareaRef.current?.focus();
@@ -420,16 +528,375 @@ function AiVoicePanelInner({
     }
   }
 
+  const selectedMcpToolMeta = mcpTools.find((t) => t.name === mcpSelectedTool) ?? mcpTools[0];
+
+  function extractMcpTrace(payload: Record<string, unknown>): EmbeddedMcpTraceStep[] {
+    if (!Array.isArray(payload.trace)) return [];
+    return payload.trace.filter((item): item is EmbeddedMcpTraceStep => Boolean(item && typeof item === "object"));
+  }
+
+  async function loadEmbeddedMcpCatalog() {
+    setMcpToolsLoading(true);
+    setMcpNotice(null);
+    setMcpPolicyBanner(null);
+    try {
+      const [toolsRes, connectorsRes] = await Promise.all([
+        fetch("/api/ai/agent/tools", {
+          credentials: "include",
+          headers: { ...apiHeaders },
+        }),
+        fetch("/api/ai/agent/connectors", {
+          credentials: "include",
+          headers: { ...apiHeaders },
+        }),
+      ]);
+      if (toolsRes.status === 401 || connectorsRes.status === 401) {
+        onUnauthorized?.();
+        return;
+      }
+      if (toolsRes.ok) {
+        const toolsData = await safeReadJson(toolsRes);
+        if (typeof toolsData.externalConnectorsEnabled === "boolean") {
+          setMcpExternalEnabled(toolsData.externalConnectorsEnabled);
+        }
+        if (Array.isArray(toolsData.tools) && toolsData.tools.length > 0) {
+          const validTools = toolsData.tools.filter(
+            (t): t is EmbeddedMcpToolSummary =>
+              Boolean(t && typeof t === "object" && typeof (t as { name?: unknown }).name === "string"),
+          );
+          if (validTools.length > 0) {
+            setMcpTools(validTools);
+            const readOnlyOnly = validTools.filter((t) => isMcpToolReadOnly(t));
+            if (readOnlyOnly.length > 0 && !readOnlyOnly.some((t) => t.name === mcpSelectedTool)) {
+              const firstReadTool = readOnlyOnly[0];
+              if (firstReadTool) setMcpSelectedTool(firstReadTool.name);
+            }
+          }
+        }
+      } else {
+        const errData = await safeReadJson(toolsRes);
+        setMcpNotice(formatApiErrorMessage(toolsRes, errData, "Embedded MCP tool catalog unavailable"));
+      }
+
+      if (connectorsRes.ok) {
+        const connData = await safeReadJson(connectorsRes);
+        if (typeof connData.externalConnectorsEnabled === "boolean") {
+          setMcpExternalEnabled(connData.externalConnectorsEnabled);
+        }
+        if (Array.isArray(connData.connectors)) {
+          setMcpConnectors(
+            connData.connectors.filter(
+              (c): c is EmbeddedMcpConnectorItem =>
+                Boolean(c && typeof c === "object" && typeof (c as { connectorId?: unknown }).connectorId === "string"),
+            ),
+          );
+        }
+      }
+    } catch {
+      setMcpNotice("Embedded MCP endpoints unavailable in current mock/offline mode.");
+    } finally {
+      setMcpToolsLoading(false);
+    }
+  }
+
+  function buildInspectPayload(toolName: string): Record<string, unknown> {
+    const trimmedQuery = mcpQuery.trim();
+    switch (toolName) {
+      case "get_document":
+      case "get_document_outline":
+      case "list_document_versions":
+      case "check_document_export_readiness":
+        return { tool: toolName, args: { documentId } };
+      case "diff_document_versions":
+        return {
+          tool: toolName,
+          args: { documentId, fromRevision: 1, toRevision: Math.max(1, revision) },
+        };
+      case "search_documents_content":
+        return { tool: toolName, args: { query: trimmedQuery || "report" } };
+      case "list_documents":
+        return { tool: toolName, args: trimmedQuery ? { q: trimmedQuery } : {} };
+      case "get_spreadsheet_summary":
+        return trimmedQuery
+          ? { tool: toolName, args: { workbookId: trimmedQuery } }
+          : { documentId };
+      default:
+        return { tool: toolName, args: {} };
+    }
+  }
+
+  async function handleMcpInspect() {
+    if (mcpBusy || !documentId || !isMcpToolReadOnly(selectedMcpToolMeta)) return;
+    setMcpBusy(true);
+    setMcpNotice(null);
+    setMcpPolicyBanner(null);
+    try {
+      const payload = buildInspectPayload(mcpSelectedTool);
+      const res = await fetch("/api/ai/agent/inspect", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json", ...apiHeaders },
+        body: JSON.stringify(payload),
+      });
+      if (res.status === 401) {
+        onUnauthorized?.();
+        return;
+      }
+      const data = await safeReadJson(res);
+      if (res.status === 423) {
+        setMcpPolicyBanner(formatApiErrorMessage(res, data, "Policy blocked MCP inspect"));
+        return;
+      }
+      if (!res.ok) {
+        setMcpNotice(formatApiErrorMessage(res, data, "MCP inspect failed"));
+        return;
+      }
+      setMcpInspectResult(data.result ?? data);
+      setMcpTrace(extractMcpTrace(data));
+      setMcpNotice(`Inspected via ${mcpSelectedTool} (read-only, no persistent mutation).`);
+    } catch {
+      setMcpNotice("Network error executing MCP inspect.");
+    } finally {
+      setMcpBusy(false);
+    }
+  }
+
+  async function handleMcpPlan() {
+    if (readOnly || mcpBusy || !mcpPlanCommand.trim()) return;
+    setMcpBusy(true);
+    setMcpNotice(null);
+    setMcpPolicyBanner(null);
+    try {
+      const res = await fetch("/api/ai/agent/plan", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json", ...apiHeaders },
+        body: JSON.stringify({
+          tool: "plan_document_edit",
+          documentId,
+          command: mcpPlanCommand.trim(),
+          expectedRevision: revision,
+          inputLanguage,
+          outputLanguage,
+        }),
+      });
+      if (res.status === 401) {
+        onUnauthorized?.();
+        return;
+      }
+      const data = await safeReadJson(res);
+      if (res.status === 409) {
+        const msg = String(data.error ?? "Revision changed — reload before planning via MCP.");
+        setMcpNotice(msg);
+        onRevisionConflict?.(msg);
+        return;
+      }
+      if (res.status === 423) {
+        setMcpPolicyBanner(formatApiErrorMessage(res, data, "Policy blocked MCP plan"));
+        return;
+      }
+      if (!res.ok) {
+        setMcpNotice(formatApiErrorMessage(res, data, "MCP plan failed"));
+        return;
+      }
+      const nextTrace = extractMcpTrace(data);
+      if (nextTrace.length > 0) setMcpTrace(nextTrace);
+      setMcpPlanPreview(data.proposal ?? data);
+      if (
+        data.proposal &&
+        typeof data.proposal === "object" &&
+        typeof (data.proposal as { documentId?: unknown }).documentId === "string"
+      ) {
+        setMcpPlanProposal(data.proposal as DocumentOperationProposal);
+      } else {
+        setMcpPlanProposal(null);
+      }
+      setMcpNotice("MCP proposal planned (explicit human approval required before applying).");
+    } catch {
+      setMcpNotice("Network error planning via Embedded MCP.");
+    } finally {
+      setMcpBusy(false);
+    }
+  }
+
+  async function handleMcpApply() {
+    if (readOnly || mcpBusy || !mcpPlanProposal) return;
+    setMcpBusy(true);
+    setMcpNotice(null);
+    setMcpPolicyBanner(null);
+    try {
+      const res = await fetch("/api/ai/agent/apply", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json", ...apiHeaders },
+        body: JSON.stringify({
+          documentId,
+          proposal: mcpPlanProposal,
+          approved: true,
+        }),
+      });
+      if (res.status === 401) {
+        onUnauthorized?.();
+        return;
+      }
+      const data = await safeReadJson(res);
+      if (res.status === 409) {
+        const msg = String(data.error ?? "Revision conflict while applying MCP proposal.");
+        setMcpNotice(msg);
+        onRevisionConflict?.(msg);
+        return;
+      }
+      if (res.status === 423) {
+        setMcpPolicyBanner(formatApiErrorMessage(res, data, "Policy blocked MCP apply"));
+        return;
+      }
+      if (!res.ok) {
+        setMcpNotice(formatApiErrorMessage(res, data, "MCP apply failed"));
+        return;
+      }
+      const updatedDoc = data.document as StudioDocument | undefined;
+      setMcpPlanProposal(null);
+      setMcpPlanPreview(null);
+      setMcpPlanCommand("");
+      setMcpNotice("Approved & applied MCP proposal to document.");
+      await (onDocumentApplied ?? onDocumentUpdated)(updatedDoc);
+    } catch {
+      setMcpNotice("Network error applying MCP proposal.");
+    } finally {
+      setMcpBusy(false);
+    }
+  }
+
+  async function handleRegisterConnector() {
+    if (readOnly || mcpBusy || !mcpConnectorName.trim() || !mcpConnectorUrl.trim()) return;
+    setMcpBusy(true);
+    setMcpNotice(null);
+    setMcpPolicyBanner(null);
+    try {
+      const res = await fetch("/api/ai/agent/connectors", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json", ...apiHeaders },
+        body: JSON.stringify({
+          name: mcpConnectorName.trim(),
+          endpointUrl: mcpConnectorUrl.trim(),
+          transport: "streamable_http",
+          enabled: false,
+          authMode: "oauth2_pkce",
+        }),
+      });
+      if (res.status === 401) {
+        onUnauthorized?.();
+        return;
+      }
+      const data = await safeReadJson(res);
+      if (!res.ok) {
+        setMcpNotice(formatApiErrorMessage(res, data, "Failed to register connector"));
+        return;
+      }
+      setMcpConnectorName("");
+      setMcpConnectorUrl("");
+      setMcpNotice("Registered external MCP connector metadata (disabled fail-closed by default).");
+      await loadEmbeddedMcpCatalog();
+    } catch {
+      setMcpNotice("Network error registering external connector.");
+    } finally {
+      setMcpBusy(false);
+    }
+  }
+
+  async function handleTestConnector(connectorId: string) {
+    if (readOnly || mcpBusy) return;
+    setMcpBusy(true);
+    setMcpPolicyBanner(null);
+    try {
+      const res = await fetch(`/api/ai/agent/connectors/${encodeURIComponent(connectorId)}/test`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json", ...apiHeaders },
+        body: JSON.stringify({}),
+      });
+      if (res.status === 401) {
+        onUnauthorized?.();
+        return;
+      }
+      const data = await safeReadJson(res);
+      if (res.status === 423) {
+        setMcpPolicyBanner(
+          `Policy Locked (423 ${String(data.code ?? "EXTERNAL_MCP_DISABLED")}): ${String(
+            data.error ?? "External MCP connectors are disabled fail-closed until MCP_EXTERNAL_CONNECTORS_ENABLED=true.",
+          )}`,
+        );
+        return;
+      }
+      if (!res.ok) {
+        setMcpNotice(formatApiErrorMessage(res, data, "Connector test failed"));
+        return;
+      }
+      setMcpNotice(String(data.notice ?? "External endpoint validated."));
+    } catch {
+      setMcpNotice("Network error testing external connector.");
+    } finally {
+      setMcpBusy(false);
+    }
+  }
+
+  useEffect(() => {
+    if (openMcpSignal <= 0) return;
+    setExpanded(true);
+    setMcpExpanded(true);
+    void loadEmbeddedMcpCatalog();
+  }, [openMcpSignal]);
+
   const isDock = variant === "dock";
   const readOnlyTooltip = "Read-only role active: AI & voice document mutations are disabled.";
+  const aiActive = isPlanning || isApplying || isTranscribing || mcpBusy || mcpToolsLoading;
+  const thinkingState = isTranscribing
+    ? "streaming"
+    : mcpBusy
+      ? "tool-running"
+      : isPlanning || isApplying
+        ? "thinking"
+        : mcpToolsLoading
+          ? "queued"
+          : proposal || mcpPlanProposal
+            ? "awaiting-approval"
+            : "idle";
+  const activePrompt = mcpPlanCommand || command;
+  const thinkingSummary = isPlanning
+    ? "Planning deterministic document edit preview..."
+    : isApplying
+      ? "Applying approved operation under optimistic revision lock..."
+      : mcpBusy
+        ? `Executing Embedded MCP tool (${mcpSelectedTool})...`
+        : mcpToolsLoading
+          ? "Loading Embedded MCP catalog and external gate posture..."
+          : "";
 
   return (
     <section
       className={isDock ? `ai-workspace-dock ${expanded ? "is-expanded" : "is-compact"}` : "ai-panel"}
       aria-label="AI and Voice Assistant"
+      data-ai-component-id="ai-voice-dock"
+      data-tour-id="ai-voice-dock"
+      data-testid="ai-voice-dock"
     >
       <div className="panel-header-row">
         <div className="row-actions wrap">
+          <ThinkingIndicator
+            placement={isDock ? "floating" : "chat"}
+            state={thinkingState}
+            size={20}
+            theme={effectiveThemeMode}
+            workspaceMotionSpeed={themeCtx?.motionSpeed}
+            accentPrimary={themeCtx?.accent}
+            accentSecondary={themeCtx?.presetMeta.secondaryAccent}
+            prompt={activePrompt}
+            toolName={mcpExpanded ? mcpSelectedTool : undefined}
+            decorative={!aiActive}
+            showLabel={aiActive}
+            data-testid="ai-dock-thinking-indicator"
+          />
           <strong>AI &amp; Voice Assistant</strong>
           <span className="badge badge-warn">Mock Speech · Local Planner</span>
           <span className="meta-caption">
@@ -456,6 +923,16 @@ function AiVoicePanelInner({
           </button>
         )}
       </div>
+
+      {thinkingSummary && (
+        <ThinkingBlock
+          text={thinkingSummary}
+          active={aiActive}
+          prompt={activePrompt}
+          toolName={mcpExpanded ? mcpSelectedTool : undefined}
+          theme={effectiveThemeMode}
+        />
+      )}
 
       {proposal && (
         <div className="preview-card dock-proposal-card">
@@ -686,6 +1163,239 @@ function AiVoicePanelInner({
           {recognitionMeta.disclaimer ? ` · ${recognitionMeta.disclaimer}` : ""}
         </div>
       )}
+
+      <div
+        className="mcp-drawer-section"
+        data-tour-id="embedded-mcp-panel"
+        data-testid="embedded-mcp-panel"
+      >
+        <div className="mcp-drawer-header">
+          <button
+            type="button"
+            className="secondary-btn small-btn mcp-drawer-toggle"
+            aria-expanded={mcpExpanded}
+            onClick={() => {
+              const next = !mcpExpanded;
+              setMcpExpanded(next);
+              if (next) {
+                void loadEmbeddedMcpCatalog();
+              }
+            }}
+          >
+            Embedded MCP Tools &amp; Trace
+          </button>
+          <span className="mcp-mode-chip">
+            {mcpExternalEnabled ? "External MCP Enabled" : "External MCP Fail-Closed (423)"}
+          </span>
+        </div>
+
+        {mcpExpanded && (
+          <div className="mcp-drawer-body">
+            {mcpToolsLoading && (
+              <div className="panel-note" role="status">
+                Loading embedded MCP tools and connectors...
+              </div>
+            )}
+            {mcpNotice && (
+              <div className="panel-note" role="status">
+                {mcpNotice}
+              </div>
+            )}
+            {mcpPolicyBanner && (
+              <div className="mcp-policy-banner" role="alert">
+                {mcpPolicyBanner}
+              </div>
+            )}
+
+            <div className="mcp-controls-grid">
+              <label className="mcp-field-label">
+                <span>MCP Tool</span>
+                <select
+                  aria-label="Embedded MCP Tool"
+                  className="select-field"
+                  value={mcpSelectedTool}
+                  onChange={(e) => setMcpSelectedTool(e.target.value)}
+                >
+                  {mcpTools
+                    .filter((tool) => isMcpToolReadOnly(tool))
+                    .map((tool) => (
+                      <option key={tool.name} value={tool.name}>
+                        {tool.name} (read-only)
+                      </option>
+                    ))}
+                </select>
+              </label>
+
+              <label className="mcp-field-label">
+                <span>Inspect Query / Target ID (optional)</span>
+                <input
+                  type="text"
+                  className="input-field"
+                  aria-label="Embedded MCP Inspect Query"
+                  placeholder="Search term or workbookId..."
+                  value={mcpQuery}
+                  onChange={(e) => setMcpQuery(e.target.value)}
+                />
+              </label>
+            </div>
+
+            {selectedMcpToolMeta && (
+              <div className="mcp-badge-row">
+                <span className={`mcp-risk-badge ${isMcpToolReadOnly(selectedMcpToolMeta) ? "risk-read" : "risk-proposal"}`}>
+                  {isMcpToolReadOnly(selectedMcpToolMeta) ? "Read-Only Inspect" : "Two-Tier Proposal"}
+                </span>
+                <span className="mcp-risk-badge">
+                  {doesMcpToolRequireApproval(selectedMcpToolMeta) ? "Requires Explicit Approval" : "No Mutation"}
+                </span>
+                {selectedMcpToolMeta.studio && (
+                  <span className="mcp-risk-badge">Studio: {selectedMcpToolMeta.studio}</span>
+                )}
+                <span className="panel-note">{selectedMcpToolMeta.description}</span>
+              </div>
+            )}
+
+            <div className="button-row">
+              <button
+                type="button"
+                className="secondary-btn small-btn"
+                disabled={mcpBusy || !documentId || !isMcpToolReadOnly(selectedMcpToolMeta)}
+                onClick={() => void handleMcpInspect()}
+              >
+                Inspect via MCP
+              </button>
+              <button
+                type="button"
+                className="secondary-btn small-btn"
+                disabled={mcpToolsLoading}
+                onClick={() => void loadEmbeddedMcpCatalog()}
+              >
+                Refresh MCP Tools
+              </button>
+            </div>
+
+            <div className="mcp-plan-box">
+              <label className="mcp-field-label">
+                <span>MCP Proposal Command</span>
+                <input
+                  type="text"
+                  className="input-field"
+                  aria-label="MCP Proposal Command"
+                  placeholder="e.g. Summarize Q2 revenue highlights in formal Khmer"
+                  value={mcpPlanCommand}
+                  disabled={readOnly || mcpBusy}
+                  onChange={(e) => setMcpPlanCommand(e.target.value)}
+                />
+              </label>
+              <div className="button-row">
+                <button
+                  type="button"
+                  className="primary-btn small-btn"
+                  disabled={readOnly || mcpBusy || !mcpPlanCommand.trim()}
+                  onClick={() => void handleMcpPlan()}
+                >
+                  Plan via Embedded MCP
+                </button>
+                {mcpPlanProposal && (
+                  <button
+                    type="button"
+                    className="primary-btn small-btn"
+                    disabled={readOnly || mcpBusy}
+                    onClick={() => void handleMcpApply()}
+                  >
+                    Approve &amp; Apply MCP Plan
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {mcpPlanPreview !== null && (
+              <div className="preview-card mcp-result-box">
+                <div className="panel-header-row">
+                  <strong>MCP Proposal Ready</strong>
+                  <span className="mcp-risk-badge risk-proposal">Approval Required</span>
+                </div>
+                <pre className="mcp-json-pre">{JSON.stringify(mcpPlanPreview, null, 2)}</pre>
+              </div>
+            )}
+
+            {mcpInspectResult !== null && (
+              <div className="mcp-result-box">
+                <div className="mcp-result-title">Read-Only Inspect Result</div>
+                <pre className="mcp-json-pre">{JSON.stringify(mcpInspectResult, null, 2)}</pre>
+              </div>
+            )}
+
+            {mcpTrace.length > 0 && (
+              <div className="mcp-trace-list" aria-label="Embedded MCP Execution Trace">
+                <div className="mcp-result-title">Execution Trace ({mcpTrace.length})</div>
+                {mcpTrace.map((step, idx) => (
+                  <div key={`${step.tool ?? step.step ?? "step"}-${idx}`} className="mcp-trace-item">
+                    <span>{step.tool ?? step.step ?? `Step ${idx + 1}`}</span>
+                    <span>
+                      {step.outcome ?? step.status ?? "ok"}
+                      {typeof step.durationMs === "number" ? ` · ${step.durationMs}ms` : ""}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="mcp-connectors-box">
+              <div className="mcp-result-title">External MCP Connectors</div>
+              <div className="mcp-controls-grid">
+                <input
+                  type="text"
+                  className="input-field"
+                  aria-label="Connector Name"
+                  placeholder="Connector name"
+                  value={mcpConnectorName}
+                  onChange={(e) => setMcpConnectorName(e.target.value)}
+                />
+                <input
+                  type="text"
+                  className="input-field"
+                  aria-label="Connector Endpoint URL"
+                  placeholder="https://mcp.partner.example/stream"
+                  value={mcpConnectorUrl}
+                  onChange={(e) => setMcpConnectorUrl(e.target.value)}
+                />
+              </div>
+              <div className="button-row">
+                <button
+                  type="button"
+                  className="secondary-btn small-btn"
+                  disabled={mcpBusy || readOnly || !mcpConnectorName.trim() || !mcpConnectorUrl.trim()}
+                  onClick={() => void handleRegisterConnector()}
+                >
+                  Register Connector
+                </button>
+              </div>
+              {mcpConnectors.length > 0 && (
+                <div className="mcp-connectors-list">
+                  {mcpConnectors.map((conn) => (
+                    <div key={conn.connectorId} className="mcp-connector-row">
+                      <div>
+                        <strong>{conn.name}</strong>
+                        <div className="panel-note">
+                          {conn.endpointUrl} · {conn.transport} · {conn.enabled ? "Enabled" : "Disabled"}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="secondary-btn small-btn"
+                        disabled={mcpBusy || readOnly}
+                        onClick={() => void handleTestConnector(conn.connectorId)}
+                      >
+                        Test Connection
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
     </section>
   );
 }
