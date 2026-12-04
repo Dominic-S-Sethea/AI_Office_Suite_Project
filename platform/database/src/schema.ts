@@ -766,37 +766,43 @@ export async function verifyDatabaseRlsReadiness(
       curRoleRow && curRoleRow.rolsuper === false && curRoleRow.rolbypassrls === false,
     );
 
+    const auxTables = [
+      "revoked_session_tokens",
+      "api_rate_limits",
+      "mcp_oauth_clients",
+      "mcp_oauth_auth_codes",
+      "mcp_oauth_tokens",
+      "mcp_external_servers",
+      "user_ui_preferences",
+      "user_feedback",
+      "ui_visual_overrides",
+      "ui_visual_proposals",
+      "ui_visual_revisions",
+      "ux_telemetry_events",
+    ] as const;
+
     const privRes = await db.query<{
       can_read_pw_hash: boolean;
       can_update_users: boolean;
-      can_access_revoked_jti: boolean;
-      can_access_rate_limits: boolean;
-      can_access_mcp_oauth: boolean;
+      can_access_aux_table: boolean;
     }>(
       `SELECT
          has_column_privilege('app_runtime', 'public.users', 'password_hash', 'SELECT') AS can_read_pw_hash,
          has_table_privilege('app_runtime', 'public.users', 'UPDATE') AS can_update_users,
-         CASE WHEN to_regclass('public.revoked_session_tokens') IS NOT NULL
-           THEN has_table_privilege('app_runtime', 'public.revoked_session_tokens', 'SELECT,INSERT,UPDATE,DELETE')
-           ELSE false
-         END AS can_access_revoked_jti,
-         CASE WHEN to_regclass('public.api_rate_limits') IS NOT NULL
-           THEN has_table_privilege('app_runtime', 'public.api_rate_limits', 'SELECT,INSERT,UPDATE,DELETE')
-           ELSE false
-         END AS can_access_rate_limits,
-         CASE WHEN to_regclass('public.mcp_oauth_tokens') IS NOT NULL
-           THEN has_table_privilege('app_runtime', 'public.mcp_oauth_tokens', 'SELECT,INSERT,UPDATE,DELETE')
-           ELSE false
-         END AS can_access_mcp_oauth`,
+         EXISTS (
+           SELECT 1
+           FROM unnest($1::text[]) AS t
+           WHERE to_regclass('public.' || t) IS NOT NULL
+             AND has_table_privilege('app_runtime', 'public.' || t, 'SELECT,INSERT,UPDATE,DELETE')
+         ) AS can_access_aux_table`,
+      [Array.from(auxTables)],
     );
     const privRow = privRes.rows[0];
     usersPasswordHashIsolated = Boolean(
       privRow &&
         !privRow.can_read_pw_hash &&
         !privRow.can_update_users &&
-        !privRow.can_access_revoked_jti &&
-        !privRow.can_access_rate_limits &&
-        !privRow.can_access_mcp_oauth,
+        !privRow.can_access_aux_table,
     );
 
     const rlsRes = await db.query<{ relname: string; relrowsecurity: boolean; relforcerowsecurity: boolean }>(

@@ -15,6 +15,7 @@ import {
   initializePostgreSqlSchema,
   initializeUiPlatformSchema,
   verifyDatabaseRlsReadiness,
+  withTenantTransaction,
 } from "@ai-office-suite/database";
 import { DocumentService } from "@ai-office-suite/documents-module";
 import { hashPassword } from "@ai-office-suite/identity";
@@ -284,6 +285,14 @@ describe("Milestone M1 — Embedded AI MCP Server & External Connector Schema", 
         statusCode: 413,
         code: "EXTERNAL_MCP_RESPONSE_TOO_LARGE",
       });
+
+      // Default pinned node:https transport honors AbortSignal without invoking global fetch
+      const pinnedHttps = createPinnedExternalMcpFetch({
+        lookup: async () => [{ address: "93.184.216.34", family: 4 }],
+      });
+      await expect(
+        pinnedHttps("https://mcp.partner.example/mcp", { signal: AbortSignal.abort() }),
+      ).rejects.toThrow();
     });
 
     it("strips Unicode format chars (\\p{Cf}) and redacts indirect prompt-injection lines in wrapUntrustedMcpPayload", () => {
@@ -831,6 +840,17 @@ describe("Milestone M1 — Embedded AI MCP Server & External Connector Schema", 
       expect(listA).toHaveLength(1);
       const listB = await repo.listExternalServers(TENANT_B, WS_B);
       expect(listB).toHaveLength(0);
+
+      await expect(
+        withTenantTransaction(
+          db,
+          TENANT_A,
+          async (tx) => {
+            await tx.query("SELECT * FROM mcp_list_external_servers($1::uuid, $2::uuid)", [TENANT_B, WS_B]);
+          },
+          WS_A,
+        ),
+      ).rejects.toThrow(/TENANT_CONTEXT_MISMATCH/i);
 
       // Cross-tenant overwrite attempt must fail closed with DatabaseConflictError
       await expect(

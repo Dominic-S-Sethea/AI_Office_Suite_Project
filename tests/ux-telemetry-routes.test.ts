@@ -592,6 +592,20 @@ describe("UX Behavior Telemetry & Usability Insights Platform", () => {
         }),
       ).rejects.toThrow(/permission denied/i);
 
+      await expect(
+        withTenantTransaction(
+          db,
+          TENANT_A,
+          async (tx) => {
+            await tx.query(
+              "SELECT * FROM ux_telemetry_query_events($1::uuid, $2::uuid, NULL, NULL, NULL, NULL, NULL, NULL, 10, 0)",
+              [TENANT_B, WS_A],
+            );
+          },
+          WS_A,
+        ),
+      ).rejects.toThrow(/TENANT_CONTEXT_MISMATCH/i);
+
       // Repository direct check works via SECURITY DEFINER RPCs
       const repo = new UxTelemetryRepository(db);
       expect(

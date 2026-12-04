@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
-import type { PgDatabaseAdapter } from "./adapter.ts";
+import type { PgDatabaseAdapter, PgQueryExecutor } from "./adapter.ts";
 import { DatabaseConflictError } from "./documentRepository.ts";
+import { withTenantTransaction } from "./schema.ts";
 
 export const UI_PLATFORM_SCHEMA_VERSION = "2026.12.v1-ui-platform";
 const UI_PLATFORM_SCHEMA_LOCK_KEY = 84102006;
@@ -238,10 +239,17 @@ RETURNS TABLE (
   created_at TIMESTAMPTZ,
   updated_at TIMESTAMPTZ
 )
-LANGUAGE sql
+LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
+#variable_conflict use_column
+BEGIN
+  IF NULLIF(current_setting('app.current_tenant_id', true), '')::uuid IS DISTINCT FROM p_tenant_id THEN
+    RAISE EXCEPTION 'TENANT_CONTEXT_MISMATCH' USING ERRCODE = '42501';
+  END IF;
+
+  RETURN QUERY
   SELECT
     p.preference_id,
     p.tenant_id,
@@ -259,6 +267,7 @@ AS $$
     AND p.user_id = p_user_id
     AND p.page_key = p_page_key
   LIMIT 1;
+END;
 $$;
 
 REVOKE ALL ON FUNCTION ui_pref_get(UUID, UUID, UUID, TEXT) FROM PUBLIC;
@@ -286,10 +295,17 @@ RETURNS TABLE (
   created_at TIMESTAMPTZ,
   updated_at TIMESTAMPTZ
 )
-LANGUAGE sql
+LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
+#variable_conflict use_column
+BEGIN
+  IF NULLIF(current_setting('app.current_tenant_id', true), '')::uuid IS DISTINCT FROM p_tenant_id THEN
+    RAISE EXCEPTION 'TENANT_CONTEXT_MISMATCH' USING ERRCODE = '42501';
+  END IF;
+
+  RETURN QUERY
   INSERT INTO public.user_ui_preferences (
     preference_id, tenant_id, workspace_id, user_id, page_key,
     elements_json, settings_json, is_locked
@@ -317,6 +333,7 @@ AS $$
     public.user_ui_preferences.is_locked,
     public.user_ui_preferences.created_at,
     public.user_ui_preferences.updated_at;
+END;
 $$;
 
 REVOKE ALL ON FUNCTION ui_pref_upsert(UUID, UUID, UUID, UUID, TEXT, JSONB, JSONB, BOOLEAN) FROM PUBLIC;
@@ -329,10 +346,17 @@ CREATE OR REPLACE FUNCTION ui_pref_delete(
   p_page_key TEXT
 )
 RETURNS INTEGER
-LANGUAGE sql
+LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
+DECLARE
+  v_deleted INTEGER;
+BEGIN
+  IF NULLIF(current_setting('app.current_tenant_id', true), '')::uuid IS DISTINCT FROM p_tenant_id THEN
+    RAISE EXCEPTION 'TENANT_CONTEXT_MISMATCH' USING ERRCODE = '42501';
+  END IF;
+
   WITH deleted AS (
     DELETE FROM public.user_ui_preferences p
     WHERE p.tenant_id = p_tenant_id
@@ -341,7 +365,9 @@ AS $$
       AND p.page_key = p_page_key
     RETURNING p.preference_id
   )
-  SELECT COUNT(*)::INTEGER FROM deleted;
+  SELECT COUNT(*)::INTEGER INTO v_deleted FROM deleted;
+  RETURN COALESCE(v_deleted, 0);
+END;
 $$;
 
 REVOKE ALL ON FUNCTION ui_pref_delete(UUID, UUID, UUID, TEXT) FROM PUBLIC;
@@ -381,10 +407,17 @@ RETURNS TABLE (
   created_at TIMESTAMPTZ,
   updated_at TIMESTAMPTZ
 )
-LANGUAGE sql
+LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
+#variable_conflict use_column
+BEGIN
+  IF NULLIF(current_setting('app.current_tenant_id', true), '')::uuid IS DISTINCT FROM p_tenant_id THEN
+    RAISE EXCEPTION 'TENANT_CONTEXT_MISMATCH' USING ERRCODE = '42501';
+  END IF;
+
+  RETURN QUERY
   INSERT INTO public.user_feedback (
     feedback_id, tenant_id, workspace_id, user_id, category,
     title, description, view_id, department, priority, status
@@ -410,6 +443,7 @@ AS $$
     public.user_feedback.reviewed_at,
     public.user_feedback.created_at,
     public.user_feedback.updated_at;
+END;
 $$;
 
 REVOKE ALL ON FUNCTION ui_feedback_create(UUID, UUID, UUID, UUID, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT) FROM PUBLIC;
@@ -447,10 +481,17 @@ RETURNS TABLE (
   created_at TIMESTAMPTZ,
   updated_at TIMESTAMPTZ
 )
-LANGUAGE sql
+LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
+#variable_conflict use_column
+BEGIN
+  IF NULLIF(current_setting('app.current_tenant_id', true), '')::uuid IS DISTINCT FROM p_tenant_id THEN
+    RAISE EXCEPTION 'TENANT_CONTEXT_MISMATCH' USING ERRCODE = '42501';
+  END IF;
+
+  RETURN QUERY
   SELECT
     f.feedback_id,
     f.tenant_id,
@@ -486,6 +527,7 @@ AS $$
   ORDER BY f.created_at DESC, f.feedback_id DESC
   LIMIT GREATEST(1, LEAST(200, COALESCE(p_limit, 100)))
   OFFSET GREATEST(0, COALESCE(p_offset, 0));
+END;
 $$;
 
 REVOKE ALL ON FUNCTION ui_feedback_list(UUID, UUID, UUID, BOOLEAN, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, INTEGER, INTEGER) FROM PUBLIC;
@@ -507,10 +549,17 @@ RETURNS TABLE (
   dismissed_count INTEGER,
   archived_count INTEGER
 )
-LANGUAGE sql
+LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
+#variable_conflict use_column
+BEGIN
+  IF NULLIF(current_setting('app.current_tenant_id', true), '')::uuid IS DISTINCT FROM p_tenant_id THEN
+    RAISE EXCEPTION 'TENANT_CONTEXT_MISMATCH' USING ERRCODE = '42501';
+  END IF;
+
+  RETURN QUERY
   SELECT
     COUNT(*)::INTEGER AS total,
     COUNT(*) FILTER (WHERE f.status = 'pending')::INTEGER AS pending_count,
@@ -524,6 +573,7 @@ AS $$
   WHERE f.tenant_id = p_tenant_id
     AND f.workspace_id = p_workspace_id
     AND (COALESCE(p_include_all, false) OR f.user_id = p_user_id);
+END;
 $$;
 
 REVOKE ALL ON FUNCTION ui_feedback_counts(UUID, UUID, UUID, BOOLEAN) FROM PUBLIC;
@@ -559,10 +609,17 @@ RETURNS TABLE (
   created_at TIMESTAMPTZ,
   updated_at TIMESTAMPTZ
 )
-LANGUAGE sql
+LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
+#variable_conflict use_column
+BEGIN
+  IF NULLIF(current_setting('app.current_tenant_id', true), '')::uuid IS DISTINCT FROM p_tenant_id THEN
+    RAISE EXCEPTION 'TENANT_CONTEXT_MISMATCH' USING ERRCODE = '42501';
+  END IF;
+
+  RETURN QUERY
   UPDATE public.user_feedback f
   SET
     status = COALESCE(p_status, f.status),
@@ -596,6 +653,7 @@ AS $$
     f.reviewed_at,
     f.created_at,
     f.updated_at;
+END;
 $$;
 
 REVOKE ALL ON FUNCTION ui_feedback_triage(UUID, UUID, UUID, UUID, TEXT, TEXT, BOOLEAN, TEXT, TEXT, TEXT) FROM PUBLIC;
@@ -617,10 +675,17 @@ RETURNS TABLE (
   created_at TIMESTAMPTZ,
   updated_at TIMESTAMPTZ
 )
-LANGUAGE sql
+LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
+#variable_conflict use_column
+BEGIN
+  IF NULLIF(current_setting('app.current_tenant_id', true), '')::uuid IS DISTINCT FROM p_tenant_id THEN
+    RAISE EXCEPTION 'TENANT_CONTEXT_MISMATCH' USING ERRCODE = '42501';
+  END IF;
+
+  RETURN QUERY
   SELECT
     o.tenant_id,
     o.component_id,
@@ -634,6 +699,7 @@ AS $$
   FROM public.ui_visual_overrides o
   WHERE o.tenant_id = p_tenant_id
   ORDER BY o.component_id ASC;
+END;
 $$;
 
 REVOKE ALL ON FUNCTION ui_visual_list_overrides(UUID) FROM PUBLIC;
@@ -671,6 +737,10 @@ SET search_path = public, pg_temp
 AS $$
 #variable_conflict use_column
 BEGIN
+  IF NULLIF(current_setting('app.current_tenant_id', true), '')::uuid IS DISTINCT FROM p_tenant_id THEN
+    RAISE EXCEPTION 'TENANT_CONTEXT_MISMATCH' USING ERRCODE = '42501';
+  END IF;
+
   IF p_supersede_proposal_id IS NOT NULL THEN
     UPDATE public.ui_visual_proposals p
     SET status = 'superseded', updated_at = clock_timestamp()
@@ -731,10 +801,17 @@ RETURNS TABLE (
   created_at TIMESTAMPTZ,
   updated_at TIMESTAMPTZ
 )
-LANGUAGE sql
+LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
+#variable_conflict use_column
+BEGIN
+  IF NULLIF(current_setting('app.current_tenant_id', true), '')::uuid IS DISTINCT FROM p_tenant_id THEN
+    RAISE EXCEPTION 'TENANT_CONTEXT_MISMATCH' USING ERRCODE = '42501';
+  END IF;
+
+  RETURN QUERY
   SELECT
     p.proposal_id,
     p.tenant_id,
@@ -752,6 +829,7 @@ AS $$
   WHERE p.proposal_id = p_proposal_id
     AND p.tenant_id = p_tenant_id
   LIMIT 1;
+END;
 $$;
 
 REVOKE ALL ON FUNCTION ui_visual_get_proposal(UUID, UUID) FROM PUBLIC;
@@ -784,6 +862,10 @@ AS $$
 DECLARE
   v_prop public.ui_visual_proposals%ROWTYPE;
 BEGIN
+  IF NULLIF(current_setting('app.current_tenant_id', true), '')::uuid IS DISTINCT FROM p_tenant_id THEN
+    RAISE EXCEPTION 'TENANT_CONTEXT_MISMATCH' USING ERRCODE = '42501';
+  END IF;
+
   SELECT * INTO v_prop
   FROM public.ui_visual_proposals p
   WHERE p.proposal_id = p_proposal_id
@@ -856,6 +938,10 @@ DECLARE
   v_next_rev INTEGER := 1;
   v_now TIMESTAMPTZ := clock_timestamp();
 BEGIN
+  IF NULLIF(current_setting('app.current_tenant_id', true), '')::uuid IS DISTINCT FROM p_tenant_id THEN
+    RAISE EXCEPTION 'TENANT_CONTEXT_MISMATCH' USING ERRCODE = '42501';
+  END IF;
+
   SELECT * INTO v_prop
   FROM public.ui_visual_proposals p
   WHERE p.proposal_id = p_proposal_id
@@ -977,10 +1063,17 @@ RETURNS TABLE (
   is_active BOOLEAN,
   created_at TIMESTAMPTZ
 )
-LANGUAGE sql
+LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
+#variable_conflict use_column
+BEGIN
+  IF NULLIF(current_setting('app.current_tenant_id', true), '')::uuid IS DISTINCT FROM p_tenant_id THEN
+    RAISE EXCEPTION 'TENANT_CONTEXT_MISMATCH' USING ERRCODE = '42501';
+  END IF;
+
+  RETURN QUERY
   SELECT
     r.revision_id,
     r.tenant_id,
@@ -1003,6 +1096,7 @@ AS $$
     AND (p_component_id IS NULL OR r.component_id = p_component_id)
   ORDER BY r.created_at DESC, r.revision_number DESC
   LIMIT GREATEST(1, LEAST(200, COALESCE(p_limit, 50)));
+END;
 $$;
 
 REVOKE ALL ON FUNCTION ui_visual_list_revisions(UUID, TEXT, INTEGER) FROM PUBLIC;
@@ -1045,6 +1139,10 @@ DECLARE
   v_summary TEXT;
   v_now TIMESTAMPTZ := clock_timestamp();
 BEGIN
+  IF NULLIF(current_setting('app.current_tenant_id', true), '')::uuid IS DISTINCT FROM p_tenant_id THEN
+    RAISE EXCEPTION 'TENANT_CONTEXT_MISMATCH' USING ERRCODE = '42501';
+  END IF;
+
   SELECT * INTO v_target
   FROM public.ui_visual_revisions r
   WHERE r.revision_id = p_target_revision_id
@@ -1171,6 +1269,10 @@ DECLARE
   v_summary TEXT := COALESCE(NULLIF(trim(p_summary), ''), 'Reset component styling to workspace defaults');
   v_now TIMESTAMPTZ := clock_timestamp();
 BEGIN
+  IF NULLIF(current_setting('app.current_tenant_id', true), '')::uuid IS DISTINCT FROM p_tenant_id THEN
+    RAISE EXCEPTION 'TENANT_CONTEXT_MISMATCH' USING ERRCODE = '42501';
+  END IF;
+
   SELECT COALESCE(o.custom_css, ''), COALESCE(o.css_vars_json, '{}'::jsonb)
   INTO v_prev_css, v_prev_vars
   FROM public.ui_visual_overrides o
@@ -1249,11 +1351,21 @@ export async function initializeUiPlatformSchema(
                   AND to_regclass('public.ui_visual_revisions') IS NOT NULL
                 ) AS tables_present,
                 (
-                  EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'ui_pref_upsert')
-                  AND EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'ui_feedback_triage')
-                  AND EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'ui_visual_apply_proposal')
-                  AND EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'ui_visual_rollback_revision')
-                  AND EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'ui_visual_reset_component')
+                  EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'ui_pref_get' AND prosrc LIKE '%TENANT_CONTEXT_MISMATCH%')
+                  AND EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'ui_pref_upsert' AND prosrc LIKE '%TENANT_CONTEXT_MISMATCH%')
+                  AND EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'ui_pref_delete' AND prosrc LIKE '%TENANT_CONTEXT_MISMATCH%')
+                  AND EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'ui_feedback_create' AND prosrc LIKE '%TENANT_CONTEXT_MISMATCH%')
+                  AND EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'ui_feedback_list' AND prosrc LIKE '%TENANT_CONTEXT_MISMATCH%')
+                  AND EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'ui_feedback_counts' AND prosrc LIKE '%TENANT_CONTEXT_MISMATCH%')
+                  AND EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'ui_feedback_triage' AND prosrc LIKE '%TENANT_CONTEXT_MISMATCH%')
+                  AND EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'ui_visual_list_overrides' AND prosrc LIKE '%TENANT_CONTEXT_MISMATCH%')
+                  AND EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'ui_visual_create_proposal' AND prosrc LIKE '%TENANT_CONTEXT_MISMATCH%')
+                  AND EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'ui_visual_get_proposal' AND prosrc LIKE '%TENANT_CONTEXT_MISMATCH%')
+                  AND EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'ui_visual_discard_proposal' AND prosrc LIKE '%TENANT_CONTEXT_MISMATCH%')
+                  AND EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'ui_visual_apply_proposal' AND prosrc LIKE '%TENANT_CONTEXT_MISMATCH%')
+                  AND EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'ui_visual_list_revisions' AND prosrc LIKE '%TENANT_CONTEXT_MISMATCH%')
+                  AND EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'ui_visual_rollback_revision' AND prosrc LIKE '%TENANT_CONTEXT_MISMATCH%')
+                  AND EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'ui_visual_reset_component' AND prosrc LIKE '%TENANT_CONTEXT_MISMATCH%')
                 ) AS fn_present
          FROM schema_migrations
          WHERE version = $1`,
@@ -1515,11 +1627,18 @@ export class UiPlatformRepository {
     assertValidUuid(params.tenantId, "tenantId");
     assertValidUuid(params.workspaceId, "workspaceId");
     assertValidUuid(params.userId, "userId");
-    const res = await this.db.query<UiPreferenceRow>(
-      "SELECT * FROM ui_pref_get($1::uuid, $2::uuid, $3::uuid, $4)",
-      [params.tenantId, params.workspaceId, params.userId, params.pageKey],
+    return withTenantTransaction(
+      this.db,
+      params.tenantId,
+      async (tx) => {
+        const res = await tx.query<UiPreferenceRow>(
+          "SELECT * FROM ui_pref_get($1::uuid, $2::uuid, $3::uuid, $4)",
+          [params.tenantId, params.workspaceId, params.userId, params.pageKey],
+        );
+        return res.rows[0] ? mapPreferenceRow(res.rows[0]) : null;
+      },
+      params.workspaceId,
     );
-    return res.rows[0] ? mapPreferenceRow(res.rows[0]) : null;
   }
 
   async upsertUiPreference(params: {
@@ -1534,24 +1653,31 @@ export class UiPlatformRepository {
     assertValidUuid(params.tenantId, "tenantId");
     assertValidUuid(params.workspaceId, "workspaceId");
     assertValidUuid(params.userId, "userId");
-    const res = await this.db.query<UiPreferenceRow>(
-      "SELECT * FROM ui_pref_upsert($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6::jsonb, $7::jsonb, $8)",
-      [
-        randomUUID(),
-        params.tenantId,
-        params.workspaceId,
-        params.userId,
-        params.pageKey,
-        JSON.stringify(params.elements),
-        JSON.stringify(params.settings),
-        params.isLocked,
-      ],
+    return withTenantTransaction(
+      this.db,
+      params.tenantId,
+      async (tx) => {
+        const res = await tx.query<UiPreferenceRow>(
+          "SELECT * FROM ui_pref_upsert($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6::jsonb, $7::jsonb, $8)",
+          [
+            randomUUID(),
+            params.tenantId,
+            params.workspaceId,
+            params.userId,
+            params.pageKey,
+            JSON.stringify(params.elements),
+            JSON.stringify(params.settings),
+            params.isLocked,
+          ],
+        );
+        const row = res.rows[0];
+        if (!row) {
+          throw new DatabaseConflictError(500, "UI_PREFERENCE_UPSERT_FAILED", "Failed to save UI preference.");
+        }
+        return mapPreferenceRow(row);
+      },
+      params.workspaceId,
     );
-    const row = res.rows[0];
-    if (!row) {
-      throw new DatabaseConflictError(500, "UI_PREFERENCE_UPSERT_FAILED", "Failed to save UI preference.");
-    }
-    return mapPreferenceRow(row);
   }
 
   async deleteUiPreference(params: {
@@ -1563,11 +1689,18 @@ export class UiPlatformRepository {
     assertValidUuid(params.tenantId, "tenantId");
     assertValidUuid(params.workspaceId, "workspaceId");
     assertValidUuid(params.userId, "userId");
-    const res = await this.db.query<{ deleted_count: number }>(
-      "SELECT ui_pref_delete($1::uuid, $2::uuid, $3::uuid, $4) AS deleted_count",
-      [params.tenantId, params.workspaceId, params.userId, params.pageKey],
+    return withTenantTransaction(
+      this.db,
+      params.tenantId,
+      async (tx) => {
+        const res = await tx.query<{ deleted_count: number }>(
+          "SELECT ui_pref_delete($1::uuid, $2::uuid, $3::uuid, $4) AS deleted_count",
+          [params.tenantId, params.workspaceId, params.userId, params.pageKey],
+        );
+        return Number(res.rows[0]?.deleted_count ?? 0) > 0;
+      },
+      params.workspaceId,
     );
-    return Number(res.rows[0]?.deleted_count ?? 0) > 0;
   }
 
   // ---------------------------------------------------------------------------
@@ -1588,26 +1721,33 @@ export class UiPlatformRepository {
     assertValidUuid(params.tenantId, "tenantId");
     assertValidUuid(params.workspaceId, "workspaceId");
     assertValidUuid(params.userId, "userId");
-    const res = await this.db.query<UiFeedbackRow>(
-      "SELECT * FROM ui_feedback_create($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6, $7, $8, $9, $10)",
-      [
-        randomUUID(),
-        params.tenantId,
-        params.workspaceId,
-        params.userId,
-        params.category,
-        params.title,
-        params.description,
-        params.viewId,
-        params.department,
-        params.priority,
-      ],
+    return withTenantTransaction(
+      this.db,
+      params.tenantId,
+      async (tx) => {
+        const res = await tx.query<UiFeedbackRow>(
+          "SELECT * FROM ui_feedback_create($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6, $7, $8, $9, $10)",
+          [
+            randomUUID(),
+            params.tenantId,
+            params.workspaceId,
+            params.userId,
+            params.category,
+            params.title,
+            params.description,
+            params.viewId,
+            params.department,
+            params.priority,
+          ],
+        );
+        const row = res.rows[0];
+        if (!row) {
+          throw new DatabaseConflictError(500, "FEEDBACK_CREATE_FAILED", "Failed to create feedback record.");
+        }
+        return mapFeedbackRow(row);
+      },
+      params.workspaceId,
     );
-    const row = res.rows[0];
-    if (!row) {
-      throw new DatabaseConflictError(500, "FEEDBACK_CREATE_FAILED", "Failed to create feedback record.");
-    }
-    return mapFeedbackRow(row);
   }
 
   async listFeedback(params: {
@@ -1628,55 +1768,60 @@ export class UiPlatformRepository {
     assertValidUuid(params.workspaceId, "workspaceId");
     assertValidUuid(params.userId, "userId");
 
-    const [itemsRes, countsRes] = await Promise.all([
-      this.db.query<UiFeedbackRow>(
-        "SELECT * FROM ui_feedback_list($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
-        [
+    return withTenantTransaction(
+      this.db,
+      params.tenantId,
+      async (tx) => {
+        const itemsRes = await tx.query<UiFeedbackRow>(
+          "SELECT * FROM ui_feedback_list($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+          [
+            params.tenantId,
+            params.workspaceId,
+            params.userId,
+            params.includeAll,
+            params.status ?? null,
+            params.category ?? null,
+            params.priority ?? null,
+            params.viewId ?? null,
+            params.department ?? null,
+            params.query ?? null,
+            params.limit ?? 100,
+            params.offset ?? 0,
+          ],
+        );
+        const countsRes = await tx.query<{
+          total: number;
+          pending_count: number;
+          new_count: number;
+          reviewed_count: number;
+          in_progress_count: number;
+          resolved_count: number;
+          dismissed_count: number;
+          archived_count: number;
+        }>("SELECT * FROM ui_feedback_counts($1::uuid, $2::uuid, $3::uuid, $4)", [
           params.tenantId,
           params.workspaceId,
           params.userId,
           params.includeAll,
-          params.status ?? null,
-          params.category ?? null,
-          params.priority ?? null,
-          params.viewId ?? null,
-          params.department ?? null,
-          params.query ?? null,
-          params.limit ?? 100,
-          params.offset ?? 0,
-        ],
-      ),
-      this.db.query<{
-        total: number;
-        pending_count: number;
-        new_count: number;
-        reviewed_count: number;
-        in_progress_count: number;
-        resolved_count: number;
-        dismissed_count: number;
-        archived_count: number;
-      }>("SELECT * FROM ui_feedback_counts($1::uuid, $2::uuid, $3::uuid, $4)", [
-        params.tenantId,
-        params.workspaceId,
-        params.userId,
-        params.includeAll,
-      ]),
-    ]);
+        ]);
 
-    const c = countsRes.rows[0];
-    return {
-      items: itemsRes.rows.map(mapFeedbackRow),
-      counts: {
-        total: Number(c?.total ?? 0),
-        pending: Number(c?.pending_count ?? 0),
-        new: Number(c?.new_count ?? 0),
-        reviewed: Number(c?.reviewed_count ?? 0),
-        in_progress: Number(c?.in_progress_count ?? 0),
-        resolved: Number(c?.resolved_count ?? 0),
-        dismissed: Number(c?.dismissed_count ?? 0),
-        archived: Number(c?.archived_count ?? 0),
+        const c = countsRes.rows[0];
+        return {
+          items: itemsRes.rows.map(mapFeedbackRow),
+          counts: {
+            total: Number(c?.total ?? 0),
+            pending: Number(c?.pending_count ?? 0),
+            new: Number(c?.new_count ?? 0),
+            reviewed: Number(c?.reviewed_count ?? 0),
+            in_progress: Number(c?.in_progress_count ?? 0),
+            resolved: Number(c?.resolved_count ?? 0),
+            dismissed: Number(c?.dismissed_count ?? 0),
+            archived: Number(c?.archived_count ?? 0),
+          },
+        };
       },
-    };
+      params.workspaceId,
+    );
   }
 
   async triageFeedback(params: {
@@ -1698,31 +1843,40 @@ export class UiPlatformRepository {
       return null;
     }
 
-    const res = await this.db.query<UiFeedbackRow>(
-      "SELECT * FROM ui_feedback_triage($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6, $7, $8, $9, $10)",
-      [
-        params.tenantId,
-        params.workspaceId,
-        params.feedbackId,
-        params.reviewedBy,
-        params.status ?? null,
-        params.triageNote ?? null,
-        Boolean(params.updateTriageNote),
-        params.priority ?? null,
-        params.category ?? null,
-        params.title ?? null,
-      ],
+    return withTenantTransaction(
+      this.db,
+      params.tenantId,
+      async (tx) => {
+        const res = await tx.query<UiFeedbackRow>(
+          "SELECT * FROM ui_feedback_triage($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6, $7, $8, $9, $10)",
+          [
+            params.tenantId,
+            params.workspaceId,
+            params.feedbackId,
+            params.reviewedBy,
+            params.status ?? null,
+            params.triageNote ?? null,
+            Boolean(params.updateTriageNote),
+            params.priority ?? null,
+            params.category ?? null,
+            params.title ?? null,
+          ],
+        );
+        return res.rows[0] ? mapFeedbackRow(res.rows[0]) : null;
+      },
+      params.workspaceId,
     );
-    return res.rows[0] ? mapFeedbackRow(res.rows[0]) : null;
   }
 
   // ---------------------------------------------------------------------------
   // Domain 3: AI Visual Editor Overrides, Proposals & Revisions
   // ---------------------------------------------------------------------------
 
-  async listVisualOverrides(tenantId: string): Promise<Record<string, UiVisualOverrideRecord>> {
-    assertValidUuid(tenantId, "tenantId");
-    const res = await this.db.query<UiVisualOverrideRow>(
+  private async listVisualOverridesWithExecutor(
+    executor: PgQueryExecutor,
+    tenantId: string,
+  ): Promise<Record<string, UiVisualOverrideRecord>> {
+    const res = await executor.query<UiVisualOverrideRow>(
       "SELECT * FROM ui_visual_list_overrides($1::uuid)",
       [tenantId],
     );
@@ -1732,6 +1886,11 @@ export class UiPlatformRepository {
       out[mapped.componentId] = mapped;
     }
     return out;
+  }
+
+  async listVisualOverrides(tenantId: string): Promise<Record<string, UiVisualOverrideRecord>> {
+    assertValidUuid(tenantId, "tenantId");
+    return withTenantTransaction(this.db, tenantId, (tx) => this.listVisualOverridesWithExecutor(tx, tenantId));
   }
 
   async createVisualProposal(params: {
@@ -1751,36 +1910,40 @@ export class UiPlatformRepository {
       params.supersedeProposalId && UUID_PATTERN.test(params.supersedeProposalId)
         ? params.supersedeProposalId
         : null;
-    const res = await this.db.query<UiVisualProposalRow>(
-      "SELECT * FROM ui_visual_create_proposal($1::uuid, $2::uuid, $3, $4, $5, $6::jsonb, $7, $8::jsonb, $9::uuid, $10::uuid)",
-      [
-        randomUUID(),
-        params.tenantId,
-        params.componentId,
-        params.prompt,
-        params.proposedCss,
-        JSON.stringify(params.proposedVars),
-        params.summary,
-        JSON.stringify(params.warnings),
-        params.createdBy,
-        supersedeId,
-      ],
-    );
-    const row = res.rows[0];
-    if (!row) {
-      throw new DatabaseConflictError(500, "PROPOSAL_CREATE_FAILED", "Failed to persist visual edit proposal.");
-    }
-    return mapProposalRow(row);
+    return withTenantTransaction(this.db, params.tenantId, async (tx) => {
+      const res = await tx.query<UiVisualProposalRow>(
+        "SELECT * FROM ui_visual_create_proposal($1::uuid, $2::uuid, $3, $4, $5, $6::jsonb, $7, $8::jsonb, $9::uuid, $10::uuid)",
+        [
+          randomUUID(),
+          params.tenantId,
+          params.componentId,
+          params.prompt,
+          params.proposedCss,
+          JSON.stringify(params.proposedVars),
+          params.summary,
+          JSON.stringify(params.warnings),
+          params.createdBy,
+          supersedeId,
+        ],
+      );
+      const row = res.rows[0];
+      if (!row) {
+        throw new DatabaseConflictError(500, "PROPOSAL_CREATE_FAILED", "Failed to persist visual edit proposal.");
+      }
+      return mapProposalRow(row);
+    });
   }
 
   async getVisualProposal(tenantId: string, proposalId: string): Promise<UiVisualProposalRecord | null> {
     assertValidUuid(tenantId, "tenantId");
     if (!UUID_PATTERN.test(proposalId)) return null;
-    const res = await this.db.query<UiVisualProposalRow>(
-      "SELECT * FROM ui_visual_get_proposal($1::uuid, $2::uuid)",
-      [tenantId, proposalId],
-    );
-    return res.rows[0] ? mapProposalRow(res.rows[0]) : null;
+    return withTenantTransaction(this.db, tenantId, async (tx) => {
+      const res = await tx.query<UiVisualProposalRow>(
+        "SELECT * FROM ui_visual_get_proposal($1::uuid, $2::uuid)",
+        [tenantId, proposalId],
+      );
+      return res.rows[0] ? mapProposalRow(res.rows[0]) : null;
+    });
   }
 
   async discardVisualProposal(tenantId: string, proposalId: string): Promise<UiVisualProposalRecord> {
@@ -1788,22 +1951,24 @@ export class UiPlatformRepository {
     if (!UUID_PATTERN.test(proposalId)) {
       throw new DatabaseConflictError(404, "PROPOSAL_NOT_FOUND", "Visual edit proposal not found.");
     }
-    const res = await this.db.query<UiVisualProposalRow & { outcome: string }>(
-      "SELECT * FROM ui_visual_discard_proposal($1::uuid, $2::uuid)",
-      [tenantId, proposalId],
-    );
-    const row = res.rows[0];
-    if (!row || row.outcome === "not_found") {
-      throw new DatabaseConflictError(404, "PROPOSAL_NOT_FOUND", "Visual edit proposal not found.");
-    }
-    if (row.outcome === "conflict") {
-      throw new DatabaseConflictError(
-        409,
-        "PROPOSAL_CONFLICT",
-        `Visual edit proposal cannot be discarded in status '${row.status}'.`,
+    return withTenantTransaction(this.db, tenantId, async (tx) => {
+      const res = await tx.query<UiVisualProposalRow & { outcome: string }>(
+        "SELECT * FROM ui_visual_discard_proposal($1::uuid, $2::uuid)",
+        [tenantId, proposalId],
       );
-    }
-    return mapProposalRow(row);
+      const row = res.rows[0];
+      if (!row || row.outcome === "not_found") {
+        throw new DatabaseConflictError(404, "PROPOSAL_NOT_FOUND", "Visual edit proposal not found.");
+      }
+      if (row.outcome === "conflict") {
+        throw new DatabaseConflictError(
+          409,
+          "PROPOSAL_CONFLICT",
+          `Visual edit proposal cannot be discarded in status '${row.status}'.`,
+        );
+      }
+      return mapProposalRow(row);
+    });
   }
 
   async applyVisualProposal(params: {
@@ -1819,27 +1984,29 @@ export class UiPlatformRepository {
     if (!UUID_PATTERN.test(params.proposalId)) {
       throw new DatabaseConflictError(404, "PROPOSAL_NOT_FOUND", "Visual edit proposal not found.");
     }
-    const res = await this.db.query<UiVisualRevisionRow & { outcome: string }>(
-      "SELECT * FROM ui_visual_apply_proposal($1::uuid, $2::uuid, $3::uuid, $4::uuid)",
-      [params.tenantId, params.proposalId, randomUUID(), params.appliedBy],
-    );
-    const row = res.rows[0];
-    if (!row || row.outcome === "not_found") {
-      throw new DatabaseConflictError(404, "PROPOSAL_NOT_FOUND", "Visual edit proposal not found.");
-    }
-    if (row.outcome === "conflict") {
-      throw new DatabaseConflictError(
-        409,
-        "PROPOSAL_CONFLICT",
-        `Visual edit proposal cannot be applied in status '${row.summary}'.`,
+    return withTenantTransaction(this.db, params.tenantId, async (tx) => {
+      const res = await tx.query<UiVisualRevisionRow & { outcome: string }>(
+        "SELECT * FROM ui_visual_apply_proposal($1::uuid, $2::uuid, $3::uuid, $4::uuid)",
+        [params.tenantId, params.proposalId, randomUUID(), params.appliedBy],
       );
-    }
-    const overrides = await this.listVisualOverrides(params.tenantId);
-    const isActive = overrides[row.component_id]?.activeRevisionId === row.revision_id;
-    return {
-      revision: mapRevisionRow(row, isActive),
-      overrides,
-    };
+      const row = res.rows[0];
+      if (!row || row.outcome === "not_found") {
+        throw new DatabaseConflictError(404, "PROPOSAL_NOT_FOUND", "Visual edit proposal not found.");
+      }
+      if (row.outcome === "conflict") {
+        throw new DatabaseConflictError(
+          409,
+          "PROPOSAL_CONFLICT",
+          `Visual edit proposal cannot be applied in status '${row.summary}'.`,
+        );
+      }
+      const overrides = await this.listVisualOverridesWithExecutor(tx, params.tenantId);
+      const isActive = overrides[row.component_id]?.activeRevisionId === row.revision_id;
+      return {
+        revision: mapRevisionRow(row, isActive),
+        overrides,
+      };
+    });
   }
 
   async listVisualRevisions(
@@ -1847,11 +2014,13 @@ export class UiPlatformRepository {
     options: { componentId?: string; limit?: number } = {},
   ): Promise<UiVisualRevisionRecord[]> {
     assertValidUuid(tenantId, "tenantId");
-    const res = await this.db.query<UiVisualRevisionRow>(
-      "SELECT * FROM ui_visual_list_revisions($1::uuid, $2, $3)",
-      [tenantId, options.componentId ?? null, options.limit ?? 50],
-    );
-    return res.rows.map((row) => mapRevisionRow(row));
+    return withTenantTransaction(this.db, tenantId, async (tx) => {
+      const res = await tx.query<UiVisualRevisionRow>(
+        "SELECT * FROM ui_visual_list_revisions($1::uuid, $2, $3)",
+        [tenantId, options.componentId ?? null, options.limit ?? 50],
+      );
+      return res.rows.map((row) => mapRevisionRow(row));
+    });
   }
 
   async rollbackVisualRevision(params: {
@@ -1880,20 +2049,22 @@ export class UiPlatformRepository {
     if (!UUID_PATTERN.test(params.revisionId)) {
       throw new DatabaseConflictError(404, "REVISION_NOT_FOUND", "Visual edit revision not found.");
     }
-    const res = await this.db.query<UiVisualRevisionRow & { outcome: string }>(
-      "SELECT * FROM ui_visual_rollback_revision($1::uuid, $2::uuid, $3::uuid, $4::uuid)",
-      [params.tenantId, params.revisionId, randomUUID(), params.appliedBy],
-    );
-    const row = res.rows[0];
-    if (!row || row.outcome === "not_found") {
-      throw new DatabaseConflictError(404, "REVISION_NOT_FOUND", "Visual edit revision not found.");
-    }
-    const overrides = await this.listVisualOverrides(params.tenantId);
-    const isActive = overrides[row.component_id]?.activeRevisionId === row.revision_id;
-    return {
-      revision: mapRevisionRow(row, isActive),
-      overrides,
-    };
+    return withTenantTransaction(this.db, params.tenantId, async (tx) => {
+      const res = await tx.query<UiVisualRevisionRow & { outcome: string }>(
+        "SELECT * FROM ui_visual_rollback_revision($1::uuid, $2::uuid, $3::uuid, $4::uuid)",
+        [params.tenantId, params.revisionId, randomUUID(), params.appliedBy],
+      );
+      const row = res.rows[0];
+      if (!row || row.outcome === "not_found") {
+        throw new DatabaseConflictError(404, "REVISION_NOT_FOUND", "Visual edit revision not found.");
+      }
+      const overrides = await this.listVisualOverridesWithExecutor(tx, params.tenantId);
+      const isActive = overrides[row.component_id]?.activeRevisionId === row.revision_id;
+      return {
+        revision: mapRevisionRow(row, isActive),
+        overrides,
+      };
+    });
   }
 
   async resetVisualComponent(params: {
@@ -1907,24 +2078,26 @@ export class UiPlatformRepository {
   }> {
     assertValidUuid(params.tenantId, "tenantId");
     assertValidUuid(params.appliedBy, "appliedBy");
-    const res = await this.db.query<UiVisualRevisionRow>(
-      "SELECT * FROM ui_visual_reset_component($1::uuid, $2, $3::uuid, $4::uuid, $5)",
-      [
-        params.tenantId,
-        params.componentId,
-        randomUUID(),
-        params.appliedBy,
-        params.summary ?? "Reset component styling to workspace defaults",
-      ],
-    );
-    const row = res.rows[0];
-    if (!row) {
-      throw new DatabaseConflictError(500, "RESET_FAILED", "Failed to reset component styling.");
-    }
-    const overrides = await this.listVisualOverrides(params.tenantId);
-    return {
-      revision: mapRevisionRow(row, false),
-      overrides,
-    };
+    return withTenantTransaction(this.db, params.tenantId, async (tx) => {
+      const res = await tx.query<UiVisualRevisionRow>(
+        "SELECT * FROM ui_visual_reset_component($1::uuid, $2, $3::uuid, $4::uuid, $5)",
+        [
+          params.tenantId,
+          params.componentId,
+          randomUUID(),
+          params.appliedBy,
+          params.summary ?? "Reset component styling to workspace defaults",
+        ],
+      );
+      const row = res.rows[0];
+      if (!row) {
+        throw new DatabaseConflictError(500, "RESET_FAILED", "Failed to reset component styling.");
+      }
+      const overrides = await this.listVisualOverridesWithExecutor(tx, params.tenantId);
+      return {
+        revision: mapRevisionRow(row, false),
+        overrides,
+      };
+    });
   }
 }

@@ -51,7 +51,7 @@ export function decodeHtmlEntities(input: string): string {
 }
 
 function stripTags(html: string): string {
-  return decodeHtmlEntities(html.replace(/<[^>]+>/g, ""));
+  return decodeHtmlEntities(html.replace(/<br\s*\/?>/gi, "\n").replace(/<[^>]+>/g, ""));
 }
 
 function extractSafeHrefAttr(openTag: string): string | undefined {
@@ -256,8 +256,11 @@ export function htmlToStudioBlocks(html: string): DocumentBlock[] {
         });
       }
     } else if (tag === "table") {
+      const trElements = extractBalancedElements(inner, new Set(["tr"]));
+      const firstRowHasHeader =
+        /<thead\b/i.test(inner) || (trElements[0] ? /<th\b/i.test(trElements[0].inner) : false);
       const rows: TableCell[][] = [];
-      for (const tr of extractBalancedElements(inner, new Set(["tr"]))) {
+      for (const tr of trElements) {
         const rowCells: TableCell[] = [];
         for (const cellEl of extractBalancedElements(tr.inner, new Set(["td", "th"]))) {
           const colspan = parsePositiveSpanAttr(cellEl.attrs, "colspan");
@@ -274,7 +277,7 @@ export function htmlToStudioBlocks(html: string): DocumentBlock[] {
         blocks.push({
           id: `tbl_${randomUUID().slice(0, 8)}`,
           type: "table",
-          hasHeaderRow: true,
+          hasHeaderRow: firstRowHasHeader,
           rows,
         });
       }
@@ -319,7 +322,26 @@ export async function importFromDocxBuffer(params: {
   if (entryNames.some((n) => n.startsWith("word/diagrams/"))) {
     unsupportedFeatures.push("SmartArt diagrams (word/diagrams/*)");
   }
-  if (entryNames.some((n) => n === "word/footnotes.xml" || n === "word/endnotes.xml")) {
+  const hasUserNotes = (entryName: string, elemTag: "footnote" | "endnote"): boolean => {
+    const raw = zipEntries[entryName];
+    if (!raw) return false;
+    const xml = Buffer.from(raw).toString("utf8");
+    const noteRe = new RegExp(`<w:${elemTag}\\b([^>]*)>`, "gi");
+    let m: RegExpExecArray | null;
+    while ((m = noteRe.exec(xml)) !== null) {
+      const attrs = m[1] ?? "";
+      if (/w:type\s*=\s*["'](?:separator|continuationSeparator)["']/i.test(attrs)) {
+        continue;
+      }
+      const idMatch = attrs.match(/w:id\s*=\s*["'](-?\d+)["']/i);
+      const idVal = idMatch ? Number.parseInt(idMatch[1]!, 10) : NaN;
+      if (Number.isFinite(idVal) && idVal >= 1) {
+        return true;
+      }
+    }
+    return false;
+  };
+  if (hasUserNotes("word/footnotes.xml", "footnote") || hasUserNotes("word/endnotes.xml", "endnote")) {
     unsupportedFeatures.push("Footnotes / Endnotes (deferred beyond D1)");
   }
   if (entryNames.some((n) => n === "word/comments.xml")) {

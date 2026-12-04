@@ -428,10 +428,20 @@ describe("R2-WP1 — Backend, DB, Auth, Security, Storage & Recovery Remediation
     const legacyHash = await bcrypt.hash("LegacyPass!2026", 4);
     expect(await verifyPassword("LegacyPass!2026", legacyHash)).toBe(true);
 
-    // B12: Production PG SSL default is 'require' (not 'disable')
+    // B12 / P2-06: Production PG SSL defaults to 'verify-full'; explicit 'require' still warns
     const prodWarnings: string[] = [];
-    const prodCfg = createPgPoolConfigFromEnv({ NODE_ENV: "production" }, { onWarn: (m) => prodWarnings.push(m) });
-    expect((prodCfg.ssl as { rejectUnauthorized?: boolean })?.rejectUnauthorized).toBe(false);
+    const prodDefaultCfg = createPgPoolConfigFromEnv(
+      { NODE_ENV: "production" },
+      { onWarn: (m) => prodWarnings.push(m) },
+    );
+    expect((prodDefaultCfg.ssl as { rejectUnauthorized?: boolean })?.rejectUnauthorized).toBe(true);
+    expect(prodWarnings).toHaveLength(0);
+
+    const prodRequireCfg = createPgPoolConfigFromEnv(
+      { NODE_ENV: "production", PG_SSL_MODE: "require" },
+      { onWarn: (m) => prodWarnings.push(m) },
+    );
+    expect((prodRequireCfg.ssl as { rejectUnauthorized?: boolean })?.rejectUnauthorized).toBe(false);
     expect(prodWarnings.length).toBeGreaterThan(0);
 
     // B15: Cycle/Date/Error/connection URL redaction
@@ -537,6 +547,29 @@ describe("R2-WP1 — Backend, DB, Auth, Security, Storage & Recovery Remediation
       expect(readyBody.status).toBe("ready");
       expect(readyBody.checks).toBeUndefined();
       expect(readyBody.engine).toBeUndefined();
+
+      // P2-04: xi_artifact_revisions / xi_package_approvals / xi_outbox_events enforce workspace_id NOT NULL
+      const xiNotNullRes = await db.query<{ cnt: string }>(
+        `SELECT COUNT(*)::text AS cnt
+         FROM pg_attribute a
+         JOIN pg_class c ON c.oid = a.attrelid
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname = 'public'
+           AND c.relname IN ('xi_artifact_revisions', 'xi_package_approvals', 'xi_outbox_events')
+           AND a.attname = 'workspace_id'
+           AND a.attnotnull = true`,
+      );
+      expect(Number(xiNotNullRes.rows[0]?.cnt)).toBe(3);
+
+      // P2-07: LocalPrivateObjectStore requires explicit >=32 char signingSecret in production
+      let missingSecretErr: unknown;
+      try {
+        new LocalPrivateObjectStore(path.join(dir, "priv-prod-missing"));
+      } catch (err) {
+        missingSecretErr = err;
+      }
+      expect(missingSecretErr).toBeInstanceOf(PrivateObjectStorageError);
+      expect(missingSecretErr).toMatchObject({ statusCode: 500, code: "MISSING_OBJECT_STORE_SIGNING_SECRET" });
 
       // Login + test FE-06 descending versions + B13 documentId/size rejection
       const tokRes = await fetch(`${baseUrl}/api/auth/token`, {

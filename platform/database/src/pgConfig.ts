@@ -47,8 +47,8 @@ export function createPgPoolConfigFromEnv(
     throw new Error(`Invalid PG_SSL_MODE '${sslModeRaw}'. Allowed: disable, require, verify-full.`);
   }
   const isProduction = (env.NODE_ENV ?? "").trim().toLowerCase() === "production";
-  const sslMode: PgSslMode = (sslModeRaw as PgSslMode) || (isProduction ? "require" : "disable");
   const caFile = (env.PG_SSL_CA_FILE ?? "").trim();
+  const sslMode: PgSslMode = (sslModeRaw as PgSslMode) || (isProduction || Boolean(caFile) ? "verify-full" : "disable");
 
   let sslConfig: PoolConfig["ssl"];
   if (sslMode === "require" || sslMode === "verify-full") {

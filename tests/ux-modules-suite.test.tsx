@@ -43,6 +43,7 @@ import {
 } from "../apps/web/src/components/aiVisualEditor/AIEditToolbar.tsx";
 import { AIEditPanel } from "../apps/web/src/components/aiVisualEditor/AIEditPanel.tsx";
 import { ComponentHighlighter } from "../apps/web/src/components/aiVisualEditor/ComponentHighlighter.tsx";
+import { AnnotationCanvas } from "../apps/web/src/components/aiVisualEditor/AnnotationCanvas.tsx";
 import {
   buildSafeOverrideStylesheet,
   sanitizeCssVarsMap,
@@ -581,7 +582,15 @@ describe("Wave A UX Modules — AI Visual Editor & Security Hygiene", () => {
         <AIEditTopbarButton role={role} />
         <AIEditFloatingBar role={role} />
         <ComponentHighlighter />
+        <AnnotationCanvas />
         <AIEditPanel role={role} />
+        <button
+          type="button"
+          data-testid="probe-annotate"
+          onClick={() => editor.setInteractionMode("annotate")}
+        >
+          Annotate Canvas
+        </button>
         <button
           type="button"
           data-testid="probe-open"
@@ -735,6 +744,23 @@ describe("Wave A UX Modules — AI Visual Editor & Security Hygiene", () => {
       expect(styleEl?.textContent).toContain("border-radius: 14px");
       expect(styleEl?.textContent).toContain("--pm-ai-padding: 8px");
     });
+
+    // 3. P2-23: AnnotationCanvas keyboard pin fallback & touch-action: none
+    fireEvent.click(screen.getByTestId("probe-annotate"));
+    const overlay = await screen.findByTestId("ai-annotation-overlay");
+    expect(overlay.getAttribute("tabindex")).toBe("0");
+    expect(overlay.getAttribute("role")).toBe("application");
+    fireEvent.keyDown(overlay, { key: "Enter" });
+    const pinInput = await screen.findByLabelText("Annotation note");
+    fireEvent.change(pinInput, { target: { value: "Keyboard Pin" } });
+    fireEvent.submit(pinInput.closest("form")!);
+    expect(screen.getByText("Keyboard Pin")).toBeTruthy();
+
+    const editorCss = readFileSync(
+      path.join(process.cwd(), "apps/web/src/components/aiVisualEditor/AIVisualEditor.css"),
+      "utf8",
+    );
+    expect(editorCss).toContain("touch-action: none;");
   });
 
   it("strips dangerous CSS patterns in client-side sanitizer and has zero unsafe DOM/code sinks across Wave A files", () => {

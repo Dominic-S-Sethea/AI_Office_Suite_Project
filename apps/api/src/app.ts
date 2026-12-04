@@ -724,6 +724,50 @@ export function createApiApp(options: CreateApiAppOptions = {}): Express {
             };
           }
         }
+        const xiReg = await options.db.query<{ present: boolean }>(
+          `SELECT (to_regclass('public.xi_artifacts') IS NOT NULL) AS present`,
+        );
+        if (xiReg.rows[0]?.present) {
+          const expectedXiTables = [
+            "xi_artifacts",
+            "xi_artifact_revisions",
+            "xi_dependency_edges",
+            "xi_workflow_runs",
+            "xi_reporting_packages",
+            "xi_package_approvals",
+            "xi_outbox_events",
+          ] as const;
+          const xiRlsRes = await options.db.query<{
+            relname: string;
+            relrowsecurity: boolean;
+            relforcerowsecurity: boolean;
+          }>(
+            `SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity
+             FROM pg_class c
+             JOIN pg_namespace n ON n.oid = c.relnamespace
+             WHERE n.nspname = 'public' AND c.relname = ANY($1::text[])`,
+            [Array.from(expectedXiTables)],
+          );
+          const xiOk = new Set(
+            xiRlsRes.rows
+              .filter((r) => r.relrowsecurity === true && r.relforcerowsecurity === true)
+              .map((r) => r.relname),
+          );
+          const missingXiTables = expectedXiTables.filter((t) => !xiOk.has(t));
+          if (missingXiTables.length > 0) {
+            report = {
+              ...report,
+              ready: false,
+              checks: {
+                ...report.checks,
+                coreForceRlsEnabled: false,
+                missingForceRlsTables: Array.from(
+                  new Set([...report.checks.missingForceRlsTables, ...missingXiTables]),
+                ),
+              },
+            };
+          }
+        }
         if (readyCacheTtlMs > 0 && report.ready) {
           readyCache = { expiresAt: now + readyCacheTtlMs, report };
         }

@@ -5,6 +5,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   rmSync,
   unlinkSync,
   writeFileSync,
@@ -55,6 +56,23 @@ export class LocalFilesystemStorageAdapter implements DocumentStorageAdapter {
         "PATH_TRAVERSAL_BLOCKED",
         `Storage path containment violation blocked: '${targetPath}'.`,
       );
+    }
+    const realBase = realpathSync(this.baseDir);
+    let checkPath = resolved;
+    while (!existsSync(checkPath)) {
+      const parent = path.dirname(checkPath);
+      if (parent === checkPath) break;
+      checkPath = parent;
+    }
+    if (existsSync(checkPath)) {
+      const realExisting = realpathSync(checkPath);
+      if (realExisting !== realBase && !realExisting.startsWith(realBase + path.sep)) {
+        throw new StorageAdapterError(
+          403,
+          "PATH_TRAVERSAL_BLOCKED",
+          `Storage path resolves via symlink outside base directory: '${targetPath}'.`,
+        );
+      }
     }
     return resolved;
   }

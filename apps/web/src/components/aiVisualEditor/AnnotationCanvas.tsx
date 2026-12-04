@@ -154,12 +154,44 @@ export function AnnotationCanvas() {
     setDrawingPath([]);
   };
 
+  const handlePointerCancel = () => {
+    startRef.current = null;
+    setDrawingBox(null);
+    setDrawingArrow(null);
+    setDrawingPath([]);
+  };
+
+  const handleOverlayKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if ((e.target as HTMLElement).closest("form")) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setPinDraft(null);
+        setPinText("");
+      }
+      return;
+    }
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      setTool("pin");
+      setPinDraft({ x: 0.5, y: 0.5 });
+      setPinText("");
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      handlePointerCancel();
+      setPinDraft(null);
+      setPinText("");
+    }
+  };
+
   return (
     <>
       <div
         data-ai-editor-ui="true"
         data-testid="ai-annotation-overlay"
         className="pm-ai-annotation-overlay"
+        role="application"
+        tabIndex={0}
+        aria-label="Annotation overlay canvas. Drag to draw or press Enter to add a keyboard pin."
         style={{
           top: rect.top,
           left: rect.left,
@@ -169,6 +201,8 @@ export function AnnotationCanvas() {
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerCancel}
+        onKeyDown={handleOverlayKeyDown}
       >
         <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="pm-ai-annotation-svg">
           {annotations.map((ann) => {

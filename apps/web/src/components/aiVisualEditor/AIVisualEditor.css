@@ -412,6 +412,7 @@ body.pm-ai-edit-selecting [data-ai-editable="true"] {
   position: fixed;
   z-index: 1210;
   pointer-events: auto;
+  touch-action: none;
   border: 2px solid var(--pm-accent, #6366f1);
   border-radius: 10px;
   cursor: crosshair;

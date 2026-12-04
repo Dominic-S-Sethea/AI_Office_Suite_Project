@@ -11,6 +11,7 @@ import type {
 } from "@ai-office-suite/shared-contracts";
 import type { PgDatabaseAdapter } from "./adapter.ts";
 import { DatabaseConflictError } from "./documentRepository.ts";
+import { withTenantTransaction } from "./schema.ts";
 
 export const UX_TELEMETRY_SCHEMA_VERSION = "2026.12.v1-ux-telemetry";
 const UX_TELEMETRY_SCHEMA_LOCK_KEY = 84102007;
@@ -120,10 +121,17 @@ RETURNS TABLE (
   event_id UUID,
   created_at TIMESTAMPTZ
 )
-LANGUAGE sql
+LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
+#variable_conflict use_column
+BEGIN
+  IF NULLIF(current_setting('app.current_tenant_id', true), '')::uuid IS DISTINCT FROM p_tenant_id THEN
+    RAISE EXCEPTION 'TENANT_CONTEXT_MISMATCH' USING ERRCODE = '42501';
+  END IF;
+
+  RETURN QUERY
   INSERT INTO public.ux_telemetry_events (
     event_id,
     tenant_id,
@@ -169,6 +177,7 @@ AS $$
   RETURNING
     public.ux_telemetry_events.event_id,
     public.ux_telemetry_events.created_at;
+END;
 $$;
 
 REVOKE ALL ON FUNCTION ux_telemetry_insert_event(UUID, UUID, UUID, UUID, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, INTEGER, TEXT, TEXT, JSONB, TIMESTAMPTZ) FROM PUBLIC;
@@ -208,10 +217,17 @@ RETURNS TABLE (
   occurred_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ
 )
-LANGUAGE sql
+LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
+#variable_conflict use_column
+BEGIN
+  IF NULLIF(current_setting('app.current_tenant_id', true), '')::uuid IS DISTINCT FROM p_tenant_id THEN
+    RAISE EXCEPTION 'TENANT_CONTEXT_MISMATCH' USING ERRCODE = '42501';
+  END IF;
+
+  RETURN QUERY
   SELECT
     e.event_id,
     e.tenant_id,
@@ -245,6 +261,7 @@ AS $$
   ORDER BY e.occurred_at DESC, e.event_id DESC
   LIMIT GREATEST(1, LEAST(5000, COALESCE(p_limit, 1000)))
   OFFSET GREATEST(0, COALESCE(p_offset, 0));
+END;
 $$;
 
 REVOKE ALL ON FUNCTION ux_telemetry_query_events(UUID, UUID, TIMESTAMPTZ, TEXT, TEXT, TEXT, TEXT, TEXT, INTEGER, INTEGER) FROM PUBLIC;
@@ -256,10 +273,17 @@ CREATE OR REPLACE FUNCTION ux_telemetry_delete_user_events(
   p_user_id UUID
 )
 RETURNS INTEGER
-LANGUAGE sql
+LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
+DECLARE
+  v_deleted INTEGER;
+BEGIN
+  IF NULLIF(current_setting('app.current_tenant_id', true), '')::uuid IS DISTINCT FROM p_tenant_id THEN
+    RAISE EXCEPTION 'TENANT_CONTEXT_MISMATCH' USING ERRCODE = '42501';
+  END IF;
+
   WITH deleted AS (
     DELETE FROM public.ux_telemetry_events e
     WHERE e.tenant_id = p_tenant_id
@@ -267,7 +291,9 @@ AS $$
       AND e.user_id = p_user_id
     RETURNING e.event_id
   )
-  SELECT COUNT(*)::INTEGER FROM deleted;
+  SELECT COUNT(*)::INTEGER INTO v_deleted FROM deleted;
+  RETURN COALESCE(v_deleted, 0);
+END;
 $$;
 
 REVOKE ALL ON FUNCTION ux_telemetry_delete_user_events(UUID, UUID, UUID) FROM PUBLIC;
@@ -279,10 +305,17 @@ CREATE OR REPLACE FUNCTION ux_telemetry_purge_older_than(
   p_cutoff TIMESTAMPTZ
 )
 RETURNS INTEGER
-LANGUAGE sql
+LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
+DECLARE
+  v_deleted INTEGER;
+BEGIN
+  IF NULLIF(current_setting('app.current_tenant_id', true), '')::uuid IS DISTINCT FROM p_tenant_id THEN
+    RAISE EXCEPTION 'TENANT_CONTEXT_MISMATCH' USING ERRCODE = '42501';
+  END IF;
+
   WITH deleted AS (
     DELETE FROM public.ux_telemetry_events e
     WHERE e.tenant_id = p_tenant_id
@@ -290,7 +323,9 @@ AS $$
       AND e.occurred_at < p_cutoff
     RETURNING e.event_id
   )
-  SELECT COUNT(*)::INTEGER FROM deleted;
+  SELECT COUNT(*)::INTEGER INTO v_deleted FROM deleted;
+  RETURN COALESCE(v_deleted, 0);
+END;
 $$;
 
 REVOKE ALL ON FUNCTION ux_telemetry_purge_older_than(UUID, UUID, TIMESTAMPTZ) FROM PUBLIC;
@@ -318,10 +353,10 @@ export async function initializeUxTelemetrySchema(
         `SELECT version,
                 (to_regclass('public.ux_telemetry_events') IS NOT NULL) AS table_present,
                 (
-                  EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'ux_telemetry_insert_event')
-                  AND EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'ux_telemetry_query_events')
-                  AND EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'ux_telemetry_delete_user_events')
-                  AND EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'ux_telemetry_purge_older_than')
+                  EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'ux_telemetry_insert_event' AND prosrc LIKE '%TENANT_CONTEXT_MISMATCH%')
+                  AND EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'ux_telemetry_query_events' AND prosrc LIKE '%TENANT_CONTEXT_MISMATCH%')
+                  AND EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'ux_telemetry_delete_user_events' AND prosrc LIKE '%TENANT_CONTEXT_MISMATCH%')
+                  AND EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'ux_telemetry_purge_older_than' AND prosrc LIKE '%TENANT_CONTEXT_MISMATCH%')
                 ) AS fn_present
          FROM schema_migrations
          WHERE version = $1`,
@@ -447,67 +482,92 @@ export class UxTelemetryRepository implements UxTelemetryStore {
       }
     }
 
-    return this.db.withTransaction(async (tx) => {
-      const inserted: UxTelemetryEventRecord[] = [];
-      for (const ev of events) {
-        const eventId = ev.eventId ?? randomUUID();
-        const res = await tx.query<{ event_id: string; created_at: unknown }>(
-          "SELECT * FROM ux_telemetry_insert_event($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18::jsonb, $19::timestamptz)",
-          [
-            eventId,
-            ev.tenantId,
-            ev.workspaceId,
-            ev.userId,
-            ev.actorRole,
-            ev.sessionId,
-            ev.eventType,
-            ev.studioId,
-            ev.featureArea,
-            ev.action,
-            ev.targetId,
-            ev.flowName,
-            ev.flowStep,
-            ev.outcome,
-            ev.durationMs,
-            ev.viewportBucket,
-            ev.locale,
-            JSON.stringify(ev.metadata),
-            ev.occurredAt,
-          ],
-        );
-        const row = res.rows[0];
-        if (!row) {
-          throw new DatabaseConflictError(500, "TELEMETRY_INSERT_FAILED", "Failed to store UX telemetry event.");
-        }
-        inserted.push({
-          ...ev,
-          eventId: row.event_id,
-          createdAt: toIsoTimestamp(row.created_at),
-        });
+    const grouped = new Map<string, { tenantId: string; workspaceId: string; items: UxTelemetryNewEventInput[] }>();
+    for (const ev of events) {
+      const key = `${ev.tenantId}::${ev.workspaceId}`;
+      const existing = grouped.get(key);
+      if (existing) {
+        existing.items.push(ev);
+      } else {
+        grouped.set(key, { tenantId: ev.tenantId, workspaceId: ev.workspaceId, items: [ev] });
       }
-      return inserted;
-    });
+    }
+
+    const inserted: UxTelemetryEventRecord[] = [];
+    for (const group of grouped.values()) {
+      await withTenantTransaction(
+        this.db,
+        group.tenantId,
+        async (tx) => {
+          for (const ev of group.items) {
+            const eventId = ev.eventId ?? randomUUID();
+            const res = await tx.query<{ event_id: string; created_at: unknown }>(
+              "SELECT * FROM ux_telemetry_insert_event($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18::jsonb, $19::timestamptz)",
+              [
+                eventId,
+                ev.tenantId,
+                ev.workspaceId,
+                ev.userId,
+                ev.actorRole,
+                ev.sessionId,
+                ev.eventType,
+                ev.studioId,
+                ev.featureArea,
+                ev.action,
+                ev.targetId,
+                ev.flowName,
+                ev.flowStep,
+                ev.outcome,
+                ev.durationMs,
+                ev.viewportBucket,
+                ev.locale,
+                JSON.stringify(ev.metadata),
+                ev.occurredAt,
+              ],
+            );
+            const row = res.rows[0];
+            if (!row) {
+              throw new DatabaseConflictError(500, "TELEMETRY_INSERT_FAILED", "Failed to store UX telemetry event.");
+            }
+            inserted.push({
+              ...ev,
+              eventId: row.event_id,
+              createdAt: toIsoTimestamp(row.created_at),
+            });
+          }
+        },
+        group.workspaceId,
+      );
+    }
+    return inserted;
   }
 
   async queryEvents(params: UxTelemetryQueryParams): Promise<UxTelemetryEventRecord[]> {
     assertValidUuid(params.tenantId, "tenantId");
     assertValidUuid(params.workspaceId, "workspaceId");
-    const res = await this.db.query<UxTelemetryEventRow>(
-      "SELECT * FROM ux_telemetry_query_events($1::uuid, $2::uuid, $3::timestamptz, $4, $5, $6, $7, $8, $9, $10)",
-      [
-        params.tenantId,
-        params.workspaceId,
-        params.sinceIso ?? null,
-        params.studioId ?? null,
-        params.featureArea ?? null,
-        params.eventType ?? null,
-        params.viewportBucket ?? null,
-        params.locale ?? null,
-        params.limit ?? 1000,
-        params.offset ?? 0,
-      ],
+    return withTenantTransaction(
+      this.db,
+      params.tenantId,
+      async (tx) => {
+        const res = await tx.query<UxTelemetryEventRow>(
+          "SELECT * FROM ux_telemetry_query_events($1::uuid, $2::uuid, $3::timestamptz, $4, $5, $6, $7, $8, $9, $10)",
+          [
+            params.tenantId,
+            params.workspaceId,
+            params.sinceIso ?? null,
+            params.studioId ?? null,
+            params.featureArea ?? null,
+            params.eventType ?? null,
+            params.viewportBucket ?? null,
+            params.locale ?? null,
+            params.limit ?? 1000,
+            params.offset ?? 0,
+          ],
+        );
+        return res.rows.map(mapTelemetryEventRow);
+      },
+      params.workspaceId,
     );
-    return res.rows.map(mapTelemetryEventRow);
   }
 
   async deleteUserEvents(params: {
@@ -518,11 +578,18 @@ export class UxTelemetryRepository implements UxTelemetryStore {
     assertValidUuid(params.tenantId, "tenantId");
     assertValidUuid(params.workspaceId, "workspaceId");
     assertValidUuid(params.userId, "userId");
-    const res = await this.db.query<{ ux_telemetry_delete_user_events: number }>(
-      "SELECT ux_telemetry_delete_user_events($1::uuid, $2::uuid, $3::uuid)",
-      [params.tenantId, params.workspaceId, params.userId],
+    return withTenantTransaction(
+      this.db,
+      params.tenantId,
+      async (tx) => {
+        const res = await tx.query<{ ux_telemetry_delete_user_events: number }>(
+          "SELECT ux_telemetry_delete_user_events($1::uuid, $2::uuid, $3::uuid)",
+          [params.tenantId, params.workspaceId, params.userId],
+        );
+        return Number(res.rows[0]?.ux_telemetry_delete_user_events ?? 0);
+      },
+      params.workspaceId,
     );
-    return Number(res.rows[0]?.ux_telemetry_delete_user_events ?? 0);
   }
 
   async purgeOlderThan(params: {
@@ -532,10 +599,17 @@ export class UxTelemetryRepository implements UxTelemetryStore {
   }): Promise<number> {
     assertValidUuid(params.tenantId, "tenantId");
     assertValidUuid(params.workspaceId, "workspaceId");
-    const res = await this.db.query<{ ux_telemetry_purge_older_than: number }>(
-      "SELECT ux_telemetry_purge_older_than($1::uuid, $2::uuid, $3::timestamptz)",
-      [params.tenantId, params.workspaceId, params.cutoffIso],
+    return withTenantTransaction(
+      this.db,
+      params.tenantId,
+      async (tx) => {
+        const res = await tx.query<{ ux_telemetry_purge_older_than: number }>(
+          "SELECT ux_telemetry_purge_older_than($1::uuid, $2::uuid, $3::timestamptz)",
+          [params.tenantId, params.workspaceId, params.cutoffIso],
+        );
+        return Number(res.rows[0]?.ux_telemetry_purge_older_than ?? 0);
+      },
+      params.workspaceId,
     );
-    return Number(res.rows[0]?.ux_telemetry_purge_older_than ?? 0);
   }
 }

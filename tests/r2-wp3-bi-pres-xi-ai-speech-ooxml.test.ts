@@ -30,6 +30,7 @@ import {
 } from "@ai-office-suite/intelligence-engine";
 import {
   buildPrintableHtml,
+  importFromDocxBuffer,
   normalizeDocxHexColor,
 } from "@ai-office-suite/file-conversion";
 import {
@@ -705,6 +706,92 @@ describe("R2-WP3 — BI, Presentation, Integration, AI, Speech & OOXML Hardening
     });
     const textEl = importedDeck.presentation.slides[0]?.elements.find((e) => e.type === "text");
     expect(textEl?.type === "text" && textEl.text).toBe("&lt;HelloWorld&gt;");
+
+    // P2-13: pptxImporter flags <a:tbl>, <p:pic>, and ppt/charts/chart1.xml drops
+    const complexPptx = zipSync({
+      "ppt/presentation.xml": new TextEncoder().encode(`<p:presentation xmlns:p="x"/>`),
+      "ppt/charts/chart1.xml": new TextEncoder().encode(`<c:chartSpace/>`),
+      "ppt/slides/slide1.xml": new TextEncoder().encode(
+        `<p:sld xmlns:p="x" xmlns:a="y"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Summary</a:t></a:r></a:p></p:txBody></p:sp><a:tbl/><p:pic/></p:spTree></p:cSld></p:sld>`,
+      ),
+    });
+    const complexImported = importFromPptxBuffer({
+      buffer: complexPptx,
+      filename: "complex.pptx",
+      tenantId: TENANT_A,
+      workspaceId: WS_A1,
+      actorId: USER_A_OWNER,
+    });
+    expect(complexImported.diagnostics.unsupportedFeatures).toContain("Embedded charts (ppt/charts/*)");
+    expect(complexImported.diagnostics.unsupportedFeatures).toContain("Slide 1 table");
+    expect(complexImported.diagnostics.unsupportedFeatures).toContain("Slide 1 embedded image");
+
+    // P2-13: slidePdfRenderer blocks unsafe ChartSpec & supports line/donut SVGs
+    const lineHtml = buildPresentationHtml({
+      ...deck,
+      slides: [
+        {
+          ...deck.slides[0]!,
+          elements: [
+            {
+              elementId: "el_line",
+              type: "chart",
+              chartSpec: { ...chartSpec, kind: "line" },
+              bounds: { xIn: 1, yIn: 1, wIn: 6, hIn: 4 },
+              zIndex: 1,
+              locked: false,
+              altText: "Line trend",
+            },
+            {
+              elementId: "el_unsafe",
+              type: "chart",
+              chartSpec: { ...chartSpec, titleEn: "<script>alert(1)</script>" },
+              bounds: { xIn: 7, yIn: 1, wIn: 5, hIn: 4 },
+              zIndex: 2,
+              locked: false,
+              altText: "Unsafe chart",
+            },
+          ],
+        },
+      ],
+    });
+    expect(lineHtml).toContain("<polyline");
+    expect(lineHtml).toContain("Blocked unsafe chart specification");
+
+    // P2-13: docxImporter ignores Word separator-only footnotes.xml and flags real user footnotes
+    const sepFootnotesDocx = zipSync({
+      "word/document.xml": new TextEncoder().encode(
+        `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Hello</w:t></w:r></w:p></w:body></w:document>`,
+      ),
+      "word/footnotes.xml": new TextEncoder().encode(
+        `<w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:footnote w:type="separator" w:id="-1"/><w:footnote w:type="continuationSeparator" w:id="0"/></w:footnotes>`,
+      ),
+    });
+    const noNoteImp = await importFromDocxBuffer({
+      buffer: sepFootnotesDocx,
+      filename: "sep-only.docx",
+      tenantId: TENANT_A,
+      workspaceId: WS_A1,
+      actorId: USER_A_OWNER,
+    });
+    expect(noNoteImp.diagnostics.unsupportedFeatures.some((f) => f.includes("Footnotes"))).toBe(false);
+
+    const realFootnotesDocx = zipSync({
+      "word/document.xml": new TextEncoder().encode(
+        `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Note ref</w:t></w:r></w:p></w:body></w:document>`,
+      ),
+      "word/footnotes.xml": new TextEncoder().encode(
+        `<w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:footnote w:type="separator" w:id="-1"/><w:footnote w:id="1"/></w:footnotes>`,
+      ),
+    });
+    const realNoteImp = await importFromDocxBuffer({
+      buffer: realFootnotesDocx,
+      filename: "with-note.docx",
+      tenantId: TENANT_A,
+      workspaceId: WS_A1,
+      actorId: USER_A_OWNER,
+    });
+    expect(realNoteImp.diagnostics.unsupportedFeatures.some((f) => f.includes("Footnotes"))).toBe(true);
 
     // OOXML __proto__ zip entry rejected & entries map has null prototype
     const protoZip = zipSync({ "__proto__/pwn.xml": new TextEncoder().encode("<x/>") });

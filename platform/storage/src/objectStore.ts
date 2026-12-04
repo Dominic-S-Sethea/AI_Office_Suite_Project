@@ -153,7 +153,16 @@ export class LocalPrivateObjectStore implements PrivateObjectStoreAdapter {
 
   constructor(rootDir: string, signingSecret?: string) {
     this.rootDir = path.resolve(rootDir);
-    this.signingSecret = signingSecret?.trim() || randomBytes(32).toString("hex");
+    const trimmedSecret = signingSecret?.trim() ?? "";
+    const isProduction = (process.env.NODE_ENV ?? "").trim().toLowerCase() === "production";
+    if (isProduction && trimmedSecret.length < 32) {
+      throw new PrivateObjectStorageError(
+        500,
+        "MISSING_OBJECT_STORE_SIGNING_SECRET",
+        "LocalPrivateObjectStore requires an explicit signingSecret (>=32 chars) in production.",
+      );
+    }
+    this.signingSecret = trimmedSecret || randomBytes(32).toString("hex");
     mkdirSync(this.rootDir, { recursive: true });
   }
 

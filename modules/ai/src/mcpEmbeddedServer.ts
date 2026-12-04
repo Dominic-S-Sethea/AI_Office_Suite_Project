@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { lookup as dnsLookup } from "node:dns/promises";
+import https from "node:https";
 import net from "node:net";
 import { z } from "zod";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -640,6 +641,163 @@ export interface PinnedExternalMcpFetchOptions {
  * validates HTTPS:443 + DNS-resolved IPs fail-closed, disables redirects (`redirect: "error"`),
  * attaches `AbortSignal.timeout`, and caps response payloads at 1 MB.
  */
+async function executePinnedHttpsRequest(
+  normalizedUrl: string,
+  resolvedAddresses: readonly string[],
+  init: RequestInit | undefined,
+  signal: AbortSignal,
+  maxBytes: number,
+): Promise<Response> {
+  const pinnedAddress = resolvedAddresses[0];
+  if (!pinnedAddress || net.isIP(pinnedAddress) === 0) {
+    throw new EmbeddedMcpError(
+      400,
+      "SSRF_DNS_RESOLUTION_FAILED",
+      "No validated IP address available for external MCP connection.",
+    );
+  }
+  const family = net.isIPv6(pinnedAddress) ? 6 : 4;
+  const parsed = new URL(normalizedUrl);
+  const outgoingHeaders: Record<string, string | string[]> = {};
+  if (init?.headers) {
+    new Headers(init.headers).forEach((value, key) => {
+      outgoingHeaders[key] = value;
+    });
+  }
+
+  let bodyBuffer: Buffer | undefined;
+  if (init?.body !== undefined && init.body !== null) {
+    if (typeof init.body === "string") {
+      bodyBuffer = Buffer.from(init.body, "utf8");
+    } else if (init.body instanceof Uint8Array) {
+      bodyBuffer = Buffer.from(init.body.buffer, init.body.byteOffset, init.body.byteLength);
+    } else if (init.body instanceof ArrayBuffer) {
+      bodyBuffer = Buffer.from(init.body);
+    } else if (ArrayBuffer.isView(init.body)) {
+      bodyBuffer = Buffer.from(init.body.buffer, init.body.byteOffset, init.body.byteLength);
+    } else {
+      throw new EmbeddedMcpError(400, "UNSUPPORTED_MCP_REQUEST_BODY", "Unsupported external MCP request body type.");
+    }
+  }
+
+  return new Promise<Response>((resolve, reject) => {
+    let settled = false;
+    const finishReject = (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      reject(err instanceof Error ? err : new Error(String(err)));
+    };
+    const finishResolve = (res: Response) => {
+      if (settled) return;
+      settled = true;
+      resolve(res);
+    };
+
+    const req = https.request(
+      {
+        protocol: "https:",
+        hostname: parsed.hostname,
+        port: parsed.port ? Number(parsed.port) : 443,
+        path: `${parsed.pathname}${parsed.search}`,
+        method: init?.method ?? "GET",
+        headers: outgoingHeaders,
+        agent: false,
+        servername: parsed.hostname,
+        rejectUnauthorized: true,
+        signal,
+        lookup: ((
+          _hostname: string,
+          lookupOpts: unknown,
+          cb: (err: NodeJS.ErrnoException | null, addrOrList: unknown, family?: number) => void,
+        ) => {
+          const callback = typeof lookupOpts === "function" ? (lookupOpts as typeof cb) : cb;
+          const optsObj = typeof lookupOpts === "object" && lookupOpts !== null ? lookupOpts : {};
+          if ((optsObj as { all?: boolean }).all) {
+            callback(null, [{ address: pinnedAddress, family }]);
+            return;
+          }
+          callback(null, pinnedAddress, family);
+        }) as unknown as typeof import("node:dns").lookup,
+      },
+      (res) => {
+        const status = res.statusCode ?? 500;
+        if (status >= 300 && status < 400) {
+          res.destroy();
+          finishReject(
+            new EmbeddedMcpError(
+              400,
+              "EXTERNAL_MCP_REDIRECT_BLOCKED",
+              `Redirect status ${status} is blocked for external MCP endpoints.`,
+            ),
+          );
+          return;
+        }
+
+        const rawLength = res.headers["content-length"];
+        const lenStr = Array.isArray(rawLength) ? rawLength[0] : rawLength;
+        if (lenStr !== undefined) {
+          const declaredBytes = Number.parseInt(lenStr, 10);
+          if (Number.isFinite(declaredBytes) && declaredBytes > maxBytes) {
+            res.destroy();
+            finishReject(
+              new EmbeddedMcpError(
+                413,
+                "EXTERNAL_MCP_RESPONSE_TOO_LARGE",
+                `External MCP response exceeds maximum ${maxBytes} bytes.`,
+              ),
+            );
+            return;
+          }
+        }
+
+        const chunks: Buffer[] = [];
+        let totalBytes = 0;
+        res.on("data", (chunk: Buffer | string) => {
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          totalBytes += buf.byteLength;
+          if (totalBytes > maxBytes) {
+            res.destroy();
+            finishReject(
+              new EmbeddedMcpError(
+                413,
+                "EXTERNAL_MCP_RESPONSE_TOO_LARGE",
+                `External MCP response stream exceeded maximum ${maxBytes} bytes.`,
+              ),
+            );
+            return;
+          }
+          chunks.push(buf);
+        });
+        res.on("error", finishReject);
+        res.on("end", () => {
+          const headers = new Headers();
+          for (const [k, v] of Object.entries(res.headers)) {
+            if (k.toLowerCase() === "content-encoding") continue;
+            if (Array.isArray(v)) {
+              for (const item of v) headers.append(k, item);
+            } else if (v !== undefined) {
+              headers.set(k, v);
+            }
+          }
+          finishResolve(
+            new Response(Buffer.concat(chunks, totalBytes), {
+              status,
+              statusText: res.statusMessage ?? "",
+              headers,
+            }),
+          );
+        });
+      },
+    );
+
+    req.on("error", finishReject);
+    if (bodyBuffer) {
+      req.write(bodyBuffer);
+    }
+    req.end();
+  });
+}
+
 export function createPinnedExternalMcpFetch(
   options?: PinnedExternalMcpFetchOptions,
 ): (url: string | URL, init?: RequestInit) => Promise<Response> {
@@ -658,9 +816,18 @@ export function createPinnedExternalMcpFetch(
 
     const timeoutSignal = AbortSignal.timeout(timeoutMs);
     const signal = init?.signal ? AbortSignal.any([init.signal, timeoutSignal]) : timeoutSignal;
-    const fetchFn = options?.baseFetch ?? options?.fetch ?? globalThis.fetch;
+    const customFetchFn = options?.baseFetch ?? options?.fetch;
+    if (!customFetchFn) {
+      return executePinnedHttpsRequest(
+        validated.normalizedUrl,
+        validated.resolvedAddresses ?? [],
+        init,
+        signal,
+        maxBytes,
+      );
+    }
 
-    const response = await fetchFn(validated.normalizedUrl, {
+    const response = await customFetchFn(validated.normalizedUrl, {
       ...(init ?? {}),
       redirect: "error",
       signal,

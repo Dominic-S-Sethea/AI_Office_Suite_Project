@@ -95,6 +95,9 @@ export function importFromPptxBuffer(params: {
   if (names.some((n) => n.startsWith("ppt/diagrams/"))) {
     unsupportedFeatures.push("SmartArt diagrams (ppt/diagrams/*)");
   }
+  if (names.some((n) => /^ppt\/charts\/chart\d+\.xml$/i.test(n))) {
+    unsupportedFeatures.push("Embedded charts (ppt/charts/*)");
+  }
   for (const relName of names.filter((n) => n.endsWith(".rels"))) {
     const relXml = Buffer.from(entries[relName]!).toString("utf8");
     if (/TargetMode\s*=\s*["']External["']/i.test(relXml)) {
@@ -118,6 +121,12 @@ export function importFromPptxBuffer(params: {
 
     if (/<p:timing\b/i.test(slideXml)) {
       unsupportedFeatures.push(`Slide ${slideNum} transitions/animations`);
+    }
+    if (/<a:tbl\b/i.test(slideXml)) {
+      unsupportedFeatures.push(`Slide ${slideNum} table`);
+    }
+    if (/<p:pic\b/i.test(slideXml)) {
+      unsupportedFeatures.push(`Slide ${slideNum} embedded image`);
     }
 
     const elements: SlideElement[] = textBoxes.map((txt, idx) => ({

@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import type { WorkspaceRole } from "@ai-office-suite/shared-contracts";
 import type { PgDatabaseAdapter } from "./adapter.ts";
 import { DatabaseConflictError } from "./documentRepository.ts";
+import { withTenantTransaction } from "./schema.ts";
 
 export const MCP_OAUTH_SCHEMA_VERSION = "2026.11.v1.0-mcp-oauth";
 const MCP_OAUTH_SCHEMA_LOCK_KEY = 84102005;
@@ -472,10 +473,17 @@ RETURNS TABLE (
   created_at TIMESTAMPTZ,
   updated_at TIMESTAMPTZ
 )
-LANGUAGE sql
+LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
+#variable_conflict use_column
+BEGIN
+  IF NULLIF(current_setting('app.current_tenant_id', true), '')::uuid IS DISTINCT FROM p_tenant_id THEN
+    RAISE EXCEPTION 'TENANT_CONTEXT_MISMATCH' USING ERRCODE = '42501';
+  END IF;
+
+  RETURN QUERY
   INSERT INTO public.mcp_external_servers (
     connector_id, tenant_id, workspace_id, name, endpoint_url,
     transport, enabled, auth_mode, created_by
@@ -506,6 +514,7 @@ AS $$
     public.mcp_external_servers.created_by,
     public.mcp_external_servers.created_at,
     public.mcp_external_servers.updated_at;
+END;
 $$;
 
 REVOKE ALL ON FUNCTION mcp_upsert_external_server(TEXT, UUID, UUID, TEXT, TEXT, TEXT, BOOLEAN, TEXT, UUID) FROM PUBLIC;
@@ -528,10 +537,17 @@ RETURNS TABLE (
   created_at TIMESTAMPTZ,
   updated_at TIMESTAMPTZ
 )
-LANGUAGE sql
+LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
+#variable_conflict use_column
+BEGIN
+  IF NULLIF(current_setting('app.current_tenant_id', true), '')::uuid IS DISTINCT FROM p_tenant_id THEN
+    RAISE EXCEPTION 'TENANT_CONTEXT_MISMATCH' USING ERRCODE = '42501';
+  END IF;
+
+  RETURN QUERY
   SELECT
     s.connector_id,
     s.tenant_id,
@@ -548,6 +564,7 @@ AS $$
   WHERE s.tenant_id = p_tenant_id
     AND s.workspace_id = p_workspace_id
   ORDER BY s.created_at DESC, s.connector_id ASC;
+END;
 $$;
 
 REVOKE ALL ON FUNCTION mcp_list_external_servers(UUID, UUID) FROM PUBLIC;
@@ -559,10 +576,17 @@ CREATE OR REPLACE FUNCTION mcp_delete_external_server(
   p_connector_id TEXT
 )
 RETURNS INTEGER
-LANGUAGE sql
+LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
+DECLARE
+  v_deleted INTEGER;
+BEGIN
+  IF NULLIF(current_setting('app.current_tenant_id', true), '')::uuid IS DISTINCT FROM p_tenant_id THEN
+    RAISE EXCEPTION 'TENANT_CONTEXT_MISMATCH' USING ERRCODE = '42501';
+  END IF;
+
   WITH deleted AS (
     DELETE FROM public.mcp_external_servers s
     WHERE s.connector_id = p_connector_id
@@ -570,7 +594,9 @@ AS $$
       AND s.workspace_id = p_workspace_id
     RETURNING s.connector_id
   )
-  SELECT COUNT(*)::INTEGER FROM deleted;
+  SELECT COUNT(*)::INTEGER INTO v_deleted FROM deleted;
+  RETURN COALESCE(v_deleted, 0);
+END;
 $$;
 
 REVOKE ALL ON FUNCTION mcp_delete_external_server(UUID, UUID, TEXT) FROM PUBLIC;
@@ -600,9 +626,9 @@ export async function initializeMcpOAuthSchema(
                   EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'mcp_oauth_upsert_client')
                   AND EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'mcp_oauth_consume_refresh_token')
                   AND EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'mcp_oauth_revoke_family')
-                  AND EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'mcp_upsert_external_server')
-                  AND EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'mcp_list_external_servers')
-                  AND EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'mcp_delete_external_server')
+                  AND EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'mcp_upsert_external_server' AND prosrc LIKE '%TENANT_CONTEXT_MISMATCH%')
+                  AND EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'mcp_list_external_servers' AND prosrc LIKE '%TENANT_CONTEXT_MISMATCH%')
+                  AND EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'mcp_delete_external_server' AND prosrc LIKE '%TENANT_CONTEXT_MISMATCH%')
                 ) AS fn_present
          FROM schema_migrations
          WHERE version = $1`,
@@ -1086,11 +1112,18 @@ export class McpOAuthRepository {
   }
 
   async listExternalServers(tenantId: string, workspaceId: string): Promise<McpExternalServerRecord[]> {
-    const res = await this.db.query<McpExternalServerRow>(
-      "SELECT * FROM mcp_list_external_servers($1::uuid, $2::uuid)",
-      [tenantId, workspaceId],
+    return withTenantTransaction(
+      this.db,
+      tenantId,
+      async (tx) => {
+        const res = await tx.query<McpExternalServerRow>(
+          "SELECT * FROM mcp_list_external_servers($1::uuid, $2::uuid)",
+          [tenantId, workspaceId],
+        );
+        return res.rows.map(mapExternalServerRow);
+      },
+      workspaceId,
     );
-    return res.rows.map(mapExternalServerRow);
   }
 
   async upsertExternalServer(params: {
@@ -1106,29 +1139,36 @@ export class McpOAuthRepository {
   }): Promise<McpExternalServerRecord> {
     const connectorId =
       params.connectorId?.trim() || `mcp_ext_${randomUUID().replace(/-/g, "").slice(0, 20)}`;
-    const res = await this.db.query<McpExternalServerRow>(
-      "SELECT * FROM mcp_upsert_external_server($1, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9::uuid)",
-      [
-        connectorId,
-        params.tenantId,
-        params.workspaceId,
-        params.name.slice(0, 120),
-        params.endpointUrl,
-        params.transport,
-        params.enabled,
-        params.authMode,
-        params.createdBy,
-      ],
+    return withTenantTransaction(
+      this.db,
+      params.tenantId,
+      async (tx) => {
+        const res = await tx.query<McpExternalServerRow>(
+          "SELECT * FROM mcp_upsert_external_server($1, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9::uuid)",
+          [
+            connectorId,
+            params.tenantId,
+            params.workspaceId,
+            params.name.slice(0, 120),
+            params.endpointUrl,
+            params.transport,
+            params.enabled,
+            params.authMode,
+            params.createdBy,
+          ],
+        );
+        const row = res.rows[0];
+        if (!row) {
+          throw new DatabaseConflictError(
+            409,
+            "CONNECTOR_ID_CONFLICT",
+            `External MCP connector '${connectorId}' already exists in another tenant or workspace.`,
+          );
+        }
+        return mapExternalServerRow(row);
+      },
+      params.workspaceId,
     );
-    const row = res.rows[0];
-    if (!row) {
-      throw new DatabaseConflictError(
-        409,
-        "CONNECTOR_ID_CONFLICT",
-        `External MCP connector '${connectorId}' already exists in another tenant or workspace.`,
-      );
-    }
-    return mapExternalServerRow(row);
   }
 
   async deleteExternalServer(
@@ -1136,10 +1176,17 @@ export class McpOAuthRepository {
     workspaceId: string,
     connectorId: string,
   ): Promise<boolean> {
-    const res = await this.db.query<{ deleted_count: number }>(
-      "SELECT mcp_delete_external_server($1::uuid, $2::uuid, $3) AS deleted_count",
-      [tenantId, workspaceId, connectorId],
+    return withTenantTransaction(
+      this.db,
+      tenantId,
+      async (tx) => {
+        const res = await tx.query<{ deleted_count: number }>(
+          "SELECT mcp_delete_external_server($1::uuid, $2::uuid, $3) AS deleted_count",
+          [tenantId, workspaceId, connectorId],
+        );
+        return Number(res.rows[0]?.deleted_count ?? 0) > 0;
+      },
+      workspaceId,
     );
-    return Number(res.rows[0]?.deleted_count ?? 0) > 0;
   }
 }

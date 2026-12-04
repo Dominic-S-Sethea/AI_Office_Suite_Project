@@ -916,12 +916,18 @@ describe("Wave A — UI Preferences, Feedback & AI Visual Editor Persistence + R
       expect(auditRows).toContain("ai_visual_editor.rolled_back");
       expect(auditRows).toContain("ai_visual_editor.reset");
 
-      // Confirm app_runtime can execute SECURITY DEFINER RPC directly
+      // Confirm app_runtime can execute SECURITY DEFINER RPC directly under matching tenant GUC and blocks cross-tenant GUC calls
       const appRuntimeOv = await withTenantTransaction(db, TENANT_A, async (tx) => {
         const r = await tx.query("SELECT * FROM ui_visual_list_overrides($1::uuid)", [TENANT_A]);
         return r.rows;
       });
       expect(appRuntimeOv).toHaveLength(0);
+
+      await expect(
+        withTenantTransaction(db, TENANT_A, async (tx) => {
+          await tx.query("SELECT * FROM ui_visual_list_overrides($1::uuid)", [TENANT_B]);
+        }),
+      ).rejects.toThrow(/TENANT_CONTEXT_MISMATCH/i);
     });
   });
 });
