@@ -407,6 +407,8 @@ const DocumentEditorInner = forwardRef<DocumentEditorHandle, DocumentEditorProps
   const lastSyncedKeyRef = useRef<string>(`${document.documentId}:${document.revision}:${syncVersion}`);
   const lastSyncVersionRef = useRef<number>(syncVersion);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const linkBtnRef = useRef<HTMLButtonElement | null>(null);
+  const linkInputRef = useRef<HTMLInputElement | null>(null);
 
   const [toolbarError, setToolbarError] = useState<string | null>(null);
   const [linkBarOpen, setLinkBarOpen] = useState(false);
@@ -719,6 +721,25 @@ const DocumentEditorInner = forwardRef<DocumentEditorHandle, DocumentEditorProps
 
   const clampedMatchIndex =
     findMatches.length > 0 ? ((activeMatchIndex % findMatches.length) + findMatches.length) % findMatches.length : 0;
+
+  useEffect(() => {
+    if (!linkBarOpen) return;
+    window.requestAnimationFrame(() => {
+      linkInputRef.current?.focus();
+    });
+    const handleEsc = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      setToolbarError(null);
+      setLinkBarOpen(false);
+      linkBtnRef.current?.focus();
+    };
+    window.addEventListener("keydown", handleEsc);
+    return () => {
+      window.removeEventListener("keydown", handleEsc);
+    };
+  }, [linkBarOpen]);
 
   const handleToggleLinkBar = useCallback(() => {
     setToolbarError(null);
@@ -1125,6 +1146,7 @@ const DocumentEditorInner = forwardRef<DocumentEditorHandle, DocumentEditorProps
             </>
           )}
           <button
+            ref={linkBtnRef}
             type="button"
             className={`btn ${isLinkActive || linkBarOpen ? "active" : ""}`}
             aria-pressed={isLinkActive || linkBarOpen}
@@ -1152,7 +1174,8 @@ const DocumentEditorInner = forwardRef<DocumentEditorHandle, DocumentEditorProps
             ref={imageInputRef}
             type="file"
             accept="image/png,image/jpeg,image/webp"
-            className="visually-hidden"
+            hidden
+            tabIndex={-1}
             aria-label="Upload raster image"
             onChange={(e) => void handleImageFileSelected(e)}
           />
@@ -1223,8 +1246,18 @@ const DocumentEditorInner = forwardRef<DocumentEditorHandle, DocumentEditorProps
             borderRadius: 8,
             border: "1px solid var(--border)",
           }}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              e.preventDefault();
+              e.stopPropagation();
+              setToolbarError(null);
+              setLinkBarOpen(false);
+              linkBtnRef.current?.focus();
+            }
+          }}
         >
           <input
+            ref={linkInputRef}
             type="url"
             className="input-field input-compact"
             aria-label="Link URL"

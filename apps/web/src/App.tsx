@@ -9,6 +9,7 @@ import {
   type ChangeEvent,
   type FormEvent,
 } from "react";
+import { createPortal } from "react-dom";
 import type {
   ActorContext,
   AuditEvent,
@@ -506,6 +507,7 @@ function AppShellBootstrap() {
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [openMcpSignal, setOpenMcpSignal] = useState(0);
   const themeMenuRef = useRef<HTMLDivElement | null>(null);
+  const themePopoverRef = useRef<HTMLDivElement | null>(null);
   const [openFixedHeader, setOpenFixedHeader] = useState<FixedHeaderId | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [docsDrawerOpen, setDocsDrawerOpen] = useState(() =>
@@ -532,11 +534,11 @@ function AppShellBootstrap() {
   useEffect(() => {
     if (!themeMenuOpen) return;
     const onPointerDown = (e: MouseEvent) => {
-      if (
-        themeMenuRef.current &&
-        e.target instanceof Node &&
-        !themeMenuRef.current.contains(e.target)
-      ) {
+      const target = e.target;
+      if (!(target instanceof Node)) return;
+      const inTrigger = Boolean(themeMenuRef.current?.contains(target));
+      const inPopover = Boolean(themePopoverRef.current?.contains(target));
+      if (!inTrigger && !inPopover) {
         setThemeMenuOpen(false);
       }
     };
@@ -858,14 +860,13 @@ function AppShellBootstrap() {
 
   // Detect backend auth mode & restore existing cookie session if running under jwt-pg (M14 offline retry)
   useEffect(() => {
-    const controller = new AbortController();
     let cancelled = false;
     async function initAuth() {
       setBootState("loading");
       setErrorBanner(null);
       setStatusMessage("Connecting to workspace API...");
       try {
-        const healthRes = await fetch("/api/health", { credentials: "include", signal: controller.signal });
+        const healthRes = await fetch("/api/health", { credentials: "include" });
         if (!healthRes.ok) {
           throw new Error(`API health check failed (HTTP ${healthRes.status})`);
         }
@@ -875,7 +876,7 @@ function AppShellBootstrap() {
         setAuthMode(detectedMode);
 
         if (detectedMode === "jwt-pg") {
-          const meRes = await fetch("/api/auth/me", { credentials: "include", signal: controller.signal });
+          const meRes = await fetch("/api/auth/me", { credentials: "include" });
           if (meRes.ok) {
             const meData = await safeReadJson(meRes);
             if (!cancelled && meData.actor) {
@@ -890,8 +891,8 @@ function AppShellBootstrap() {
           setStatusMessage("Ready (D1 Local Prototype — Loopback Only)");
         }
         if (!cancelled) setBootState("ready");
-      } catch (err) {
-        if (cancelled || (err instanceof DOMException && err.name === "AbortError")) return;
+      } catch {
+        if (cancelled) return;
         setErrorBanner("Unable to reach API server. Verify the backend is running and click Retry Connection.");
         setStatusMessage("API unreachable");
         setBootState("unreachable");
@@ -900,7 +901,6 @@ function AppShellBootstrap() {
     void initAuth();
     return () => {
       cancelled = true;
-      controller.abort();
     };
   }, [bootAttempt]);
 
@@ -2376,13 +2376,34 @@ function AppShellBootstrap() {
             <path d="M8 13h5" />
             <path d="M8 17h8" />
           </svg>
-          <h1 className="brand-title">AI Office Suite</h1>
+          <span className="brand-title">AI Office Suite</span>
           <span className="badge">
             {authMode === "jwt-pg" ? "JWT + PG RLS" : "Stage 1–3 Prototype"}
           </span>
         </div>
 
-        <nav className="studio-tabs" data-ai-component-id="studio-tabs" aria-label="Workspace Studios">
+        <nav
+          className="studio-tabs"
+          data-ai-component-id="studio-tabs"
+          aria-label="Workspace Studios"
+          onKeyDown={(e) => {
+            const studioButtons = Array.from(
+              e.currentTarget.querySelectorAll<HTMLButtonElement>("button.studio-tab"),
+            );
+            const currentIdx = studioButtons.indexOf(e.target as HTMLButtonElement);
+            if (currentIdx === -1 || studioButtons.length === 0) return;
+            let nextIdx: number | null = null;
+            if (e.key === "ArrowRight") nextIdx = (currentIdx + 1) % studioButtons.length;
+            else if (e.key === "ArrowLeft") nextIdx = (currentIdx - 1 + studioButtons.length) % studioButtons.length;
+            else if (e.key === "Home") nextIdx = 0;
+            else if (e.key === "End") nextIdx = studioButtons.length - 1;
+            if (nextIdx === null) return;
+            e.preventDefault();
+            const targetBtn = studioButtons[nextIdx];
+            targetBtn?.focus();
+            targetBtn?.click();
+          }}
+        >
           <button
             type="button"
             data-tour-id="studio-tab-documents"
@@ -2465,54 +2486,58 @@ function AppShellBootstrap() {
               <span>{presetName}</span>
             </button>
 
-            {themeMenuOpen && (
-              <div
-                className="pm-theme-popover"
-                role="dialog"
-                aria-label="Quick Theme and Color Menu"
-              >
-                <div className="pm-theme-popover-head">
-                  <strong>24 Themes &amp; Dual Palette</strong>
-                  <button
-                    type="button"
-                    className="btn btn-compact"
-                    onClick={() => {
-                      setThemeMenuOpen(false);
-                      setActiveStudio("appearance");
-                    }}
-                  >
-                    Open Full Studio
-                  </button>
-                </div>
+            {themeMenuOpen &&
+              typeof document !== "undefined" &&
+              createPortal(
+                <div
+                  ref={themePopoverRef}
+                  className="pm-theme-popover"
+                  role="dialog"
+                  aria-label="Quick Theme and Color Menu"
+                >
+                  <div className="pm-theme-popover-head">
+                    <strong>24 Themes &amp; Dual Palette</strong>
+                    <button
+                      type="button"
+                      className="btn btn-compact"
+                      onClick={() => {
+                        setThemeMenuOpen(false);
+                        setActiveStudio("appearance");
+                      }}
+                    >
+                      Open Full Studio
+                    </button>
+                  </div>
 
-                <div className="pm-theme-preset-list" role="group" aria-label="24 Theme Presets">
-                  {THEME_DEFINITIONS.map((def) => {
-                    const selected = theme === def.id;
-                    const customOverride = themeColors[def.id];
-                    const hasCustom = Boolean(customOverride?.primary || customOverride?.secondary);
-                    return (
-                      <button
-                        key={def.id}
-                        type="button"
-                        className={`pm-popover-preset-btn ${selected ? "is-selected" : ""}`}
-                        aria-pressed={selected}
-                        onClick={() => setTheme(def.id)}
-                      >
-                        <span
-                          className="pm-theme-trigger-swatch"
-                          style={{ backgroundColor: def.accent }}
-                          aria-hidden="true"
-                        />
-                        <span>{def.name}</span>
-                        {hasCustom && <span className="pm-theme-custom-dot" aria-hidden="true" />}
-                      </button>
-                    );
-                  })}
-                </div>
+                  <div className="pm-theme-preset-list" role="group" aria-label="24 Theme Presets">
+                    {THEME_DEFINITIONS.map((def) => {
+                      const selected = theme === def.id;
+                      const customOverride = themeColors[def.id];
+                      const hasCustom = Boolean(customOverride?.primary || customOverride?.secondary);
+                      return (
+                        <button
+                          key={def.id}
+                          type="button"
+                          className={`pm-popover-preset-btn ${selected ? "is-selected" : ""}`}
+                          aria-pressed={selected}
+                          onClick={() => setTheme(def.id)}
+                        >
+                          <span
+                            className="pm-theme-trigger-swatch"
+                            style={{ backgroundColor: def.accent }}
+                            aria-hidden="true"
+                          />
+                          <span>{def.name}</span>
+                          {hasCustom && <span className="pm-theme-custom-dot" aria-hidden="true" />}
+                        </button>
+                      );
+                    })}
+                  </div>
 
-                <ThemeColorEditor variant="compact" />
-              </div>
-            )}
+                  <ThemeColorEditor variant="compact" />
+                </div>,
+                document.body,
+              )}
           </div>
 
           {isAuthenticated && (
@@ -2688,8 +2713,9 @@ function AppShellBootstrap() {
             ref={fileInputRef}
             type="file"
             accept=".docx"
+            hidden
+            tabIndex={-1}
             aria-label="Import DOCX file"
-            className="visually-hidden"
             onChange={(e) => void handleDocxFileSelected(e)}
           />
 
@@ -2699,6 +2725,7 @@ function AppShellBootstrap() {
             openHeaderId={openFixedHeader}
             onToggleHeader={setOpenFixedHeader}
             mobileOpen={mobileNavOpen}
+            onCloseMobile={() => setMobileNavOpen(false)}
             collapsed={railCollapsed}
             onToggleCollapse={() => setRailCollapsed((v) => !v)}
             appearanceActive={activeStudio === "appearance"}

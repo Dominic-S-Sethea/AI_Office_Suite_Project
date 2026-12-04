@@ -8,6 +8,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { useAIVisualEditor } from "../../hooks/useAIVisualEditor.tsx";
+import { isImeComposing } from "../../lib/tabListKeyboard.ts";
 
 const PANEL_POS_STORAGE_KEY = "pm-ai-edit-panel-pos";
 
@@ -473,6 +474,7 @@ export function AIEditPanel({ role }: { role?: string | null }) {
               onKeyDown={(e) => {
                 if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
                   e.preventDefault();
+                  if (isImeComposing(e) || e.repeat) return;
                   if (activeProposal && activeProposal.status === "proposed") {
                     void refineWithPrompt(promptDraft);
                   } else {

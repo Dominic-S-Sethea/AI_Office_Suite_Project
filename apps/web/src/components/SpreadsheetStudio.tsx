@@ -7,7 +7,7 @@ import type {
   WorkspaceRole,
 } from "@ai-office-suite/shared-contracts";
 import { formatApiErrorMessage, safeReadJson } from "../lib/apiClient.ts";
-import { handleTabListKeyDown } from "../lib/tabListKeyboard.ts";
+import { handleTabListKeyDown, isImeComposing } from "../lib/tabListKeyboard.ts";
 
 export interface SpreadsheetCellSelection {
   sheetName: string;
@@ -193,7 +193,12 @@ function DefaultLedgerGrid({
   const handleCellKeyDown = (e: KeyboardEvent<HTMLInputElement>, r: number, c: number) => {
     let nextR = r;
     let nextC = c;
-    if (e.key === "Enter" || e.key === "ArrowDown") {
+    if (e.key === "Enter") {
+      if (e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
+      e.preventDefault();
+      if (isImeComposing(e) || e.repeat) return;
+      nextR = Math.min(maxRow, r + 1);
+    } else if (e.key === "ArrowDown") {
       nextR = Math.min(maxRow, r + 1);
     } else if (e.key === "ArrowUp") {
       nextR = Math.max(1, r - 1);

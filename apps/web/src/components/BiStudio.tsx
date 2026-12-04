@@ -132,6 +132,9 @@ export function BiStudio({
   const abortRef = useRef<AbortController | null>(null);
   const queryAbortRef = useRef<AbortController | null>(null);
   const querySeqRef = useRef(0);
+  const effectiveThemeRef = useRef(effectiveThemeMode);
+  effectiveThemeRef.current = effectiveThemeMode;
+  const prevThemeRef = useRef(effectiveThemeMode);
 
   const runBiQuery = useCallback(
     async (
@@ -167,6 +170,7 @@ export function BiStudio({
             region: filters.region,
             currency: filters.currency,
             language: filters.language,
+            theme: effectiveThemeRef.current,
             interactionSeq: seq,
           }),
         });
@@ -262,6 +266,19 @@ export function BiStudio({
       queryAbortRef.current?.abort();
     };
   }, [apiHeaders, onUnauthorized, runBiQuery]);
+
+  useEffect(() => {
+    if (prevThemeRef.current === effectiveThemeMode) return;
+    prevThemeRef.current = effectiveThemeMode;
+    if (selectedReportId && biMode === "report") {
+      void runBiQuery(selectedReportId, {
+        departments: selectedDepartments,
+        region,
+        currency,
+        language,
+      });
+    }
+  }, [biMode, currency, effectiveThemeMode, language, region, runBiQuery, selectedDepartments, selectedReportId]);
 
   const toggleDepartment = (dept: string) => {
     setSelectedDepartments((prev) =>

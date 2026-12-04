@@ -8,6 +8,8 @@ import { VersionAuditDrawer } from "../apps/web/src/components/VersionAuditDrawe
 import { AiVoicePanel } from "../apps/web/src/components/AiVoicePanel.tsx";
 import { ErrorBoundary } from "../apps/web/src/components/ErrorBoundary.tsx";
 import { NewDocumentModal } from "../apps/web/src/components/NewDocumentModal.tsx";
+import { LeftNavRail } from "../apps/web/src/components/LeftNavRail.tsx";
+import { isImeComposing } from "../apps/web/src/lib/tabListKeyboard.ts";
 import { App } from "../apps/web/src/App.tsx";
 
 const sampleBilingualDoc: StudioDocument = {
@@ -409,7 +411,7 @@ describe("Wave 1 Frontend & Tiptap Codec Verification (C8 & C9)", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Retry Connection" }));
     await waitFor(() => {
-      expect(screen.getByRole("heading", { level: 1, name: "AI Office Suite" })).toBeTruthy();
+      expect(screen.getByText("AI Office Suite")).toBeTruthy();
     });
     fireEvent.click(screen.getByRole("menuitem", { name: /Files & Docs/i }));
     fireEvent.click(await waitFor(() => screen.getByRole("menuitem", { name: /All Documents/i })));
@@ -2058,6 +2060,98 @@ describe("Wave 1 Frontend & Tiptap Codec Verification (C8 & C9)", () => {
     await waitFor(() => {
       expect(screen.getByTestId("ai-visual-editor-trigger")).toBeTruthy();
     });
+  });
+
+  it("Phase 2 UI/UX regressions: IME composition guards, hidden file inputs tabIndex=-1, Studio tab ArrowRight, LeftNavRail mobile Escape, and Link bar Escape focus restore", async () => {
+    // 1. isImeComposing guards active IME composition (isComposing and legacy keyCode 229)
+    expect(isImeComposing({ nativeEvent: { isComposing: true } })).toBe(true);
+    expect(isImeComposing({ isComposing: true })).toBe(true);
+    expect(isImeComposing({ keyCode: 229 })).toBe(true);
+    expect(isImeComposing({ nativeEvent: { isComposing: false }, isComposing: false, keyCode: 13 })).toBe(false);
+
+    // 2. LeftNavRail mobileOpen renders backdrop, close button, and Escape calls onCloseMobile
+    const onCloseMobile = vi.fn();
+    const { container: railContainer } = render(
+      <LeftNavRail
+        groups={[
+          {
+            id: "files",
+            label: "Files & Docs",
+            shortTag: "DOC",
+            subHeaders: [{ id: "all_docs", label: "All Documents", onSelect: () => {} }],
+          },
+        ]}
+        openHeaderId="files"
+        onToggleHeader={() => {}}
+        mobileOpen={true}
+        onCloseMobile={onCloseMobile}
+      />,
+    );
+    expect(railContainer.querySelector(".left-rail-mobile-backdrop")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Close sections menu" })).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onCloseMobile).toHaveBeenCalledTimes(1);
+    cleanup();
+
+    // 3. DocumentEditor Link popover Escape restores focus to Link button and image file input is hidden tabIndex=-1
+    const { container: editorContainer } = render(
+      <DocumentEditor
+        document={sampleBilingualDoc}
+        tiptapContent={toTiptapJson(sampleBilingualDoc) as unknown as Record<string, unknown>}
+        readOnly={false}
+        onSelectionChange={() => {}}
+      />,
+    );
+    const editorFileInputs = Array.from(editorContainer.querySelectorAll<HTMLInputElement>('input[type="file"]'));
+    expect(editorFileInputs.length).toBeGreaterThanOrEqual(1);
+    for (const fileInput of editorFileInputs) {
+      expect(fileInput.hidden).toBe(true);
+      expect(fileInput.tabIndex).toBe(-1);
+    }
+    const linkBtn = screen.getByRole("button", { name: "Link" });
+    fireEvent.click(linkBtn);
+    const linkRegion = await screen.findByRole("region", { name: "Hyperlink editor" });
+    fireEvent.keyDown(linkRegion, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("region", { name: "Hyperlink editor" })).toBeNull();
+    });
+    expect(document.activeElement).toBe(linkBtn);
+    cleanup();
+
+    // 4. App nav.studio-tabs ArrowRight moves focus and switches studio tab; Import DOCX file input is hidden tabIndex=-1
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/api/health")) {
+          return new Response(JSON.stringify({ status: "ok", authMode: "provisional-local" }), { status: 200 });
+        }
+        if (url.includes("/api/documents")) {
+          return new Response(JSON.stringify({ documents: [sampleBilingualDoc], total: 1 }), { status: 200 });
+        }
+        return new Response(JSON.stringify({}), { status: 200 });
+      }),
+    );
+    try {
+      render(<App />);
+      await waitFor(() => {
+        expect(screen.getByText("AI Office Suite")).toBeTruthy();
+      });
+      const docxInput = screen.getByLabelText("Import DOCX file") as HTMLInputElement;
+      expect(docxInput.hidden).toBe(true);
+      expect(docxInput.tabIndex).toBe(-1);
+
+      const docsTab = screen.getByTestId("studio-tab-documents");
+      const sheetTab = screen.getByTestId("studio-tab-spreadsheets");
+      docsTab.focus();
+      fireEvent.keyDown(docsTab, { key: "ArrowRight" });
+      await waitFor(() => {
+        expect(sheetTab.getAttribute("aria-current")).toBe("page");
+        expect(document.activeElement).toBe(sheetTab);
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 

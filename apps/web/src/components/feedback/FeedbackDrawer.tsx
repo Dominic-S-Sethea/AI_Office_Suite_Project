@@ -13,7 +13,7 @@ import {
   safeReadJson,
   trapDialogTabKey,
 } from "../../lib/apiClient.ts";
-import { handleTabListKeyDown } from "../../lib/tabListKeyboard.ts";
+import { handleTabListKeyDown, isImeComposing } from "../../lib/tabListKeyboard.ts";
 import type { UxTelemetryStudioId } from "@ai-office-suite/shared-contracts";
 import { useUxTelemetry } from "../../hooks/useUxTelemetry.tsx";
 import "./FeedbackDrawer.css";
@@ -444,6 +444,7 @@ export function FeedbackDrawer({
   const handleTextareaKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
     if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
       event.preventDefault();
+      if (isImeComposing(event) || event.repeat) return;
       void handleSubmit();
     }
   };

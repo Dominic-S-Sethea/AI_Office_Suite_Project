@@ -2084,6 +2084,9 @@ html[data-high-contrast="true"] .pm-liquid-ambient-orbs {
 
 .pm-sound-slider {
   width: 100%;
+  min-height: 28px;
+  height: 28px;
+  cursor: pointer;
   accent-color: var(--pm-accent);
 }
 
@@ -2176,6 +2179,11 @@ html[data-high-contrast="true"] .pm-liquid-ambient-orbs {
     min-width: 44px;
     min-height: 44px;
     width: 44px;
+    height: 44px;
+  }
+
+  .pm-sound-slider {
+    min-height: 44px;
     height: 44px;
   }
 

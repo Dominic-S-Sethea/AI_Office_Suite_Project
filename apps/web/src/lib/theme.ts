@@ -68,13 +68,31 @@ export function resolveTheme(preference: ThemePreference): ResolvedTheme {
 /** Applies the resolved theme attribute and native color-scheme hint on the root HTML element. */
 export function applyResolvedTheme(resolved: ResolvedTheme): void {
   if (typeof document === "undefined" || !document.documentElement) return;
-  document.documentElement.dataset.theme = resolved;
-  document.documentElement.style.colorScheme = resolved;
+  const root = document.documentElement;
+  root.dataset.theme = resolved;
+  root.dataset.pmPolarity = resolved;
+  root.style.colorScheme = resolved;
 }
 
 /** Initializes the document theme before React mounts to prevent initial flash. */
 export function initializeThemeBeforeRender(): ThemePreference {
   const preference = loadThemePreference();
-  applyResolvedTheme(resolveTheme(preference));
+  const resolved = resolveTheme(preference);
+  applyResolvedTheme(resolved);
+  if (typeof document !== "undefined" && document.documentElement && typeof window !== "undefined") {
+    try {
+      const rawPm = window.localStorage?.getItem("pm-theme-preference-v2");
+      if (rawPm) {
+        const parsed = JSON.parse(rawPm) as { theme?: unknown };
+        if (typeof parsed?.theme === "string" && parsed.theme.trim()) {
+          document.documentElement.dataset.pmTheme = parsed.theme.trim();
+          return preference;
+        }
+      }
+    } catch {
+      // Ignore blocked or invalid JSON storage
+    }
+    document.documentElement.dataset.pmTheme = resolved === "light" ? "porcelain" : "generative-ui";
+  }
   return preference;
 }

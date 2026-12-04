@@ -272,7 +272,8 @@ html:root[data-pm-theme] .pm-app-shell .pm-tm-range {
   appearance: auto;
   width: 100% !important;
   min-width: 0;
-  height: auto !important;
+  min-height: 28px !important;
+  height: 28px !important;
   padding: 0 !important;
   margin: 0 !important;
   border: 0 !important;
@@ -436,7 +437,7 @@ html:root[data-pm-theme] .pm-app-shell .pm-tm-range:focus {
   padding: 1px 6px;
   border-radius: 999px;
   font-family: var(--pm-font-mono, ui-monospace, monospace);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.03em;
   text-transform: uppercase;
@@ -477,9 +478,19 @@ html:root[data-pm-theme] .pm-app-shell .pm-tm-range:focus {
 }
 
 @media (max-width: 640px), (pointer: coarse) {
-  .pm-tm-pill-btn,
+  .pm-tm-pill-btn {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
   .pm-tm-action-btn {
     min-height: 44px;
+  }
+
+  .pm-tm-range,
+  html:root[data-pm-theme] .pm-app-shell .pm-tm-range {
+    min-height: 44px !important;
+    height: 44px !important;
   }
 
   .pm-tm-switch {

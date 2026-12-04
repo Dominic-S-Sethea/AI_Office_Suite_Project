@@ -8,6 +8,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
 import { trapDialogTabKey } from "../lib/apiClient.ts";
+import { isImeComposing } from "../lib/tabListKeyboard.ts";
 import { useUxTelemetry } from "../hooks/useUxTelemetry.tsx";
 
 export type CommandStudioTarget =
@@ -685,7 +686,9 @@ export function CommandPaletteModal({
       return;
     }
     if (event.key === "Enter") {
+      if (event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return;
       event.preventDefault();
+      if (isImeComposing(event) || event.repeat) return;
       executeItem(filteredCommands[activeIndex]);
     }
   };

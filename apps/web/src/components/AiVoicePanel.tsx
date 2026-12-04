@@ -5,6 +5,7 @@ import type {
   StudioDocument,
 } from "@ai-office-suite/shared-contracts";
 import { formatApiErrorMessage, safeReadJson } from "../lib/apiClient.ts";
+import { isImeComposing } from "../lib/tabListKeyboard.ts";
 import { useOptionalTheme } from "../theme/ThemeProvider.tsx";
 import { ThinkingBlock } from "./thinkingMotion/ThinkingBlock.tsx";
 import { ThinkingIndicator } from "./thinkingMotion/ThinkingIndicator.tsx";
@@ -1053,6 +1054,7 @@ function AiVoicePanelInner({
             onKeyDown={(e) => {
               if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
                 e.preventDefault();
+                if (isImeComposing(e) || e.repeat) return;
                 void handlePlan();
               }
             }}

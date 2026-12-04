@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -639,6 +640,8 @@ const STORAGE_SETTINGS_KEY = "pm-workspace-settings-v1";
 const LEGACY_THEME_KEY = "pm-ui-theme";
 const LEGACY_ACCENT_KEY = "pm-ui-custom-accent";
 const SETTINGS_ENDPOINT = "/api/ui-layout/__user_settings__";
+let inFlightSettingsFetchFn: typeof fetch | null = null;
+let inFlightSettingsPromise: Promise<unknown> | null = null;
 
 const THEME_BY_ID = new Map<ThemePreset, ThemeDefinition>(
   THEME_DEFINITIONS.map((item) => [item.id, item]),
@@ -1217,8 +1220,8 @@ export function ThemeProvider({
     return undefined;
   }, [themeMode]);
 
-  // Synchronize all DOM data attributes and CSS custom properties
-  useEffect(() => {
+  // Synchronize all DOM data attributes and CSS custom properties before paint
+  useLayoutEffect(() => {
     if (typeof document === "undefined") return;
     const root = document.documentElement;
     const motionMode: MotionSpeedId =
@@ -1362,19 +1365,32 @@ export function ThemeProvider({
   // Hydrate once from `/api/ui-layout/__user_settings__`
   useEffect(() => {
     if (disableServerSync || typeof fetch !== "function") return;
-    const controller = new AbortController();
     let active = true;
 
     const loadFromServer = async () => {
       try {
-        const res = await fetch(SETTINGS_ENDPOINT, {
-          method: "GET",
-          credentials: "include",
-          headers: resolveApiHeaders(apiHeadersRef.current),
-          signal: controller.signal,
-        });
-        if (!res.ok || !active) return;
-        const body = (await res.json()) as {
+        const currentFetch = fetch;
+        if (!inFlightSettingsPromise || inFlightSettingsFetchFn !== currentFetch) {
+          inFlightSettingsFetchFn = currentFetch;
+          inFlightSettingsPromise = currentFetch(SETTINGS_ENDPOINT, {
+            method: "GET",
+            credentials: "include",
+            headers: resolveApiHeaders(apiHeadersRef.current),
+          })
+            .then(async (res) => {
+              if (!res.ok) return null;
+              return (await res.json()) as unknown;
+            })
+            .catch(() => null)
+            .finally(() => {
+              if (inFlightSettingsFetchFn === currentFetch) {
+                inFlightSettingsPromise = null;
+              }
+            });
+        }
+        const rawBody = await inFlightSettingsPromise;
+        if (!rawBody || !active) return;
+        const body = rawBody as {
           layout?: {
             elements?: Array<{
               id?: string;
@@ -1408,7 +1424,6 @@ export function ThemeProvider({
     void loadFromServer();
     return () => {
       active = false;
-      controller.abort();
     };
   }, [disableServerSync, isAuthenticated]);
 

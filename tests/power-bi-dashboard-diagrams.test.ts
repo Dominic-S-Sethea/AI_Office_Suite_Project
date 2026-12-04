@@ -560,7 +560,7 @@ describe("Stage 1 — Power BI-Grade Interactive Dashboard, Graph & Diagram Stud
     const donutOpt = compileChartSpecToEChartsOption(makeChartSpec("donut"), "en", { theme: "light" }) as {
       series: Array<{ radius: string[]; avoidLabelOverlap: boolean; label: { overflow: string } }>;
     };
-    expect(donutOpt.series[0]?.radius).toEqual(["40%", "58%"]);
+    expect(donutOpt.series[0]?.radius).toEqual(["35%", "51%"]);
     expect(donutOpt.series[0]?.avoidLabelOverlap).toBe(true);
     expect(donutOpt.series[0]?.label.overflow).toBe("truncate");
 
@@ -571,7 +571,7 @@ describe("Stage 1 — Power BI-Grade Interactive Dashboard, Graph & Diagram Stud
     };
     expect(stackedOpt.legend.top).toBe(34);
     expect(stackedOpt.legend.left).toBe(16);
-    expect(stackedOpt.grid.top).toBe(76);
+    expect(stackedOpt.grid.top).toBe(82);
     expect(stackedOpt.series[0]?.label.position).toBe("inside");
     expect(stackedOpt.series[0]?.labelLayout.hideOverlap).toBe(true);
   });

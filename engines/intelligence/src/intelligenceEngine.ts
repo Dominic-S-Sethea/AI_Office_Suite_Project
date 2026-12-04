@@ -440,6 +440,7 @@ export class IntelligenceStudioEngine {
       chartKindOverride?: Record<string, ChartSpec["kind"]>;
       interactionSeq?: number;
       language?: "en" | "km";
+      theme?: "light" | "dark";
       abortSignal?: AbortSignal;
       simulateInvalidMetric?: boolean;
     },
@@ -498,6 +499,7 @@ export class IntelligenceStudioEngine {
       periodEndExclusive,
       JSON.stringify(opts?.chartKindOverride ?? {}),
       lang,
+      opts?.theme ?? "default",
       Boolean(opts?.simulateInvalidMetric),
     ].join("|");
 
@@ -779,9 +781,10 @@ export class IntelligenceStudioEngine {
       linkedMetricRefs: [netSalesByMonth.linkedMetricReference],
     };
 
-    const revChartRendered = renderChartSpecToSvg(revChartSpec, 640, 340, lang);
-    const budgetChartRendered = renderChartSpecToSvg(budgetChartSpec, 640, 340, lang);
-    const trendChartRendered = renderChartSpecToSvg(trendChartSpec, 640, 340, lang);
+    const chartThemeOpts = opts?.theme ? { theme: opts.theme } : undefined;
+    const revChartRendered = renderChartSpecToSvg(revChartSpec, 640, 340, lang, chartThemeOpts);
+    const budgetChartRendered = renderChartSpecToSvg(budgetChartSpec, 640, 340, lang, chartThemeOpts);
+    const trendChartRendered = renderChartSpecToSvg(trendChartSpec, 640, 340, lang, chartThemeOpts);
 
     const visualResults: Record<string, EvaluatedVisualResult> = {
       vis_kpi_net_sales: canSeeGrossSales

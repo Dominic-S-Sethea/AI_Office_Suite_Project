@@ -2048,6 +2048,7 @@ export class StudioArtifactStore {
       language?: "en" | "km";
       interactionSeq?: number;
       chartKindOverride?: Record<string, ChartKind>;
+      theme?: "light" | "dark";
       dataScopePolicy?: {
         policyId?: string;
         policyVersion?: number;
@@ -2077,6 +2078,7 @@ export class StudioArtifactStore {
       language: input.language ?? "en",
       interactionSeq: input.interactionSeq ?? Date.now(),
       chartKindOverride: input.chartKindOverride,
+      theme: input.theme,
     });
     return { evaluated, policy };
   }
@@ -2093,6 +2095,7 @@ export class StudioArtifactStore {
       language?: "en" | "km";
       interactionSeq?: number;
       chartKindOverride?: Record<string, ChartKind>;
+      theme?: "light" | "dark";
       dataScopePolicy?: {
         policyId?: string;
         policyVersion?: number;

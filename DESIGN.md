@@ -92,7 +92,7 @@ typography:
     letterSpacing: "0em"
   headline-h1:
     fontFamily: "Kantumruy Pro, Noto Sans Khmer, sans-serif"
-    fontSize: "21.75px"
+    fontSize: "24px"
     fontWeight: 700
     lineHeight: 1.65
     letterSpacing: "0em"
@@ -142,8 +142,8 @@ typography:
     fontWeight: 400
     lineHeight: 1.2
   label-rail-heading:
-    fontFamily: "Kantumruy Pro, Noto Sans Khmer, Khmer OS Battambang, sans-serif"
-    fontSize: "10px"
+    fontFamily: "Kantumruy Pro, Noto Sans Khmer, sans-serif"
+    fontSize: "11px"
     fontWeight: 700
     lineHeight: 1.2
     letterSpacing: "0.1em"

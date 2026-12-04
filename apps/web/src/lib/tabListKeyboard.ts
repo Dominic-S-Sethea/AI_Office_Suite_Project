@@ -39,3 +39,15 @@ export function handleTabListKeyDown<T extends string>(
     });
   }
 }
+
+/**
+ * Safari/CJK/Khmer-safe IME composition check for custom Enter shortcuts
+ * (checks nativeEvent.isComposing and legacy WebKit keyCode === 229).
+ */
+export function isImeComposing(event: {
+  nativeEvent?: { isComposing?: boolean };
+  isComposing?: boolean;
+  keyCode?: number;
+}): boolean {
+  return Boolean(event.nativeEvent?.isComposing || event.isComposing || event.keyCode === 229);
+}

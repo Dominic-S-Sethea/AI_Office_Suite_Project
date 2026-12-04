@@ -99,9 +99,9 @@ export const CORPORATE_THEME_SLATE_V2: PresentationTheme = {
   slideHeightIn: 7.5,
 };
 
-// Tiny valid 1x1 transparent PNG data URI (safe synthetic asset, zero external fetch)
+// Crisp 48x48 Sovereign Cobalt ledger emblem PNG data URI (safe synthetic asset, zero external fetch)
 export const SYNTHETIC_BADGE_PNG_DATA_URI =
-  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAGUlEQVR42mP8z8DwnwEImBgYGBhGJu8PAAAP4QMBn5u0OQAAAABJRU5ErkJggg==";
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAYAAABXAvmHAAAAyElEQVR4nO3WUQrCQAxF0W7ELbl+lyIi6LdQSsaX5GZCAvkt9zBtmeOYaTS3++NjWbrzZ6zR5TBqOAbxDk+FRMeHIbLCQyBUvAuCjpcRdLgEoKMlBB0rI+hQCWB50PP1DlkXxNYA61GSgEvEAEgA/YdZ3QHQKwGy3vUBDGAAQYAK2w+wE+I0fgVQ8i7UAmBFkIDL+BYAC4ICmOJXvoXsNQMqIpbiqyH+im8BqICQ4mmESzwBcQ/PRITGR0LSwr0hWPjZbBk9I84XpN5vNtDsMP0AAAAASUVORK5CYII=";
 
 export interface LayoutValidationResult {
   passed: boolean;

@@ -37,6 +37,7 @@ interface LeftNavRailProps {
   onOpenFeedback?: () => void;
   onOpenCommandPalette?: () => void;
   onOpenGuidedNavigation?: () => void;
+  onCloseMobile?: () => void;
 }
 
 function SectionIcon({ id }: { id: FixedHeaderId }) {
@@ -105,6 +106,7 @@ function LeftNavRailInner({
   onOpenFeedback,
   onOpenCommandPalette,
   onOpenGuidedNavigation,
+  onCloseMobile,
 }: LeftNavRailProps) {
   const railRef = useRef<HTMLElement | null>(null);
   const headerBtnRefs = useRef<Partial<Record<FixedHeaderId, HTMLButtonElement | null>>>({});
@@ -134,6 +136,22 @@ function LeftNavRailInner({
       window.removeEventListener("keydown", handleKeyDown);
     };
   }, [openHeaderId, onToggleHeader]);
+
+  useEffect(() => {
+    if (!mobileOpen || !onCloseMobile) return;
+    const handleMobileEsc = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      onCloseMobile();
+      window.requestAnimationFrame(() => {
+        const toggleBtn = document.querySelector<HTMLElement>('[data-tour-id="mobile-nav-toggle"]');
+        toggleBtn?.focus();
+      });
+    };
+    window.addEventListener("keydown", handleMobileEsc);
+    return () => {
+      window.removeEventListener("keydown", handleMobileEsc);
+    };
+  }, [mobileOpen, onCloseMobile]);
 
   function handleHeaderKeyDown(
     e: ReactKeyboardEvent<HTMLButtonElement>,
@@ -219,16 +237,47 @@ function LeftNavRailInner({
   );
 
   return (
-    <nav
-      id="workspace-left-rail"
-      ref={railRef}
-      data-ai-component-id="left-nav-rail"
-      className={`left-fixed-rail ${mobileOpen ? "is-mobile-open" : ""} ${collapsed ? "is-collapsed" : ""}`.trim()}
-      aria-label="Workspace Sections"
-    >
-      <div className="left-rail-heading-row">
-        <div className="left-rail-heading">{collapsed ? "Nav" : "Sections"}</div>
-        {onToggleCollapse && (
+    <>
+      {mobileOpen && onCloseMobile && (
+        <div
+          className="left-rail-mobile-backdrop"
+          aria-hidden="true"
+          onClick={() => {
+            onCloseMobile();
+            window.requestAnimationFrame(() => {
+              const toggleBtn = document.querySelector<HTMLElement>('[data-tour-id="mobile-nav-toggle"]');
+              toggleBtn?.focus();
+            });
+          }}
+        />
+      )}
+      <nav
+        id="workspace-left-rail"
+        ref={railRef}
+        data-ai-component-id="left-nav-rail"
+        className={`left-fixed-rail ${mobileOpen ? "is-mobile-open" : ""} ${collapsed ? "is-collapsed" : ""}`.trim()}
+        aria-label="Workspace Sections"
+      >
+        <div className="left-rail-heading-row">
+          <div className="left-rail-heading">{collapsed ? "Nav" : "Sections"}</div>
+          {mobileOpen && onCloseMobile && (
+            <button
+              type="button"
+              className="pm-rail-mobile-close-btn"
+              aria-label="Close sections menu"
+              onClick={() => {
+                onCloseMobile();
+                window.requestAnimationFrame(() => {
+                  const toggleBtn = document.querySelector<HTMLElement>('[data-tour-id="mobile-nav-toggle"]');
+                  toggleBtn?.focus();
+                });
+              }}
+              title="Close sections menu"
+            >
+              ✕
+            </button>
+          )}
+          {onToggleCollapse && (
           <button
             type="button"
             className="pm-rail-collapse-btn"
@@ -409,7 +458,8 @@ function LeftNavRailInner({
           )}
         </div>
       )}
-    </nav>
+      </nav>
+    </>
   );
 }
 

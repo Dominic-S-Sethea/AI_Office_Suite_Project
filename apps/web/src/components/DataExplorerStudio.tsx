@@ -625,7 +625,8 @@ export function DataExplorerStudio({
             ref={fileInputRef}
             type="file"
             accept=".csv,.xlsx"
-            className="visually-hidden"
+            hidden
+            tabIndex={-1}
             aria-label="Upload CSV or XLSX file"
             onChange={(e) => void handleUploadFile(e)}
           />

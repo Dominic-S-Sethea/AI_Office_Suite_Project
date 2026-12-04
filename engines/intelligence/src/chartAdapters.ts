@@ -173,7 +173,7 @@ export function compileChartSpecToEChartsOption(
         {
           name: firstSeries ? (language === "km" ? firstSeries.labelKm : firstSeries.labelEn) : title,
           type: "pie",
-          radius: isDonut ? ["40%", "58%"] : ["32%", "58%"],
+          radius: isDonut ? ["35%", "51%"] : ["32%", "56%"],
           center: ["50%", "52%"],
           avoidLabelOverlap: true,
           itemStyle: isDonut
@@ -183,13 +183,13 @@ export function compileChartSpecToEChartsOption(
             color: colors.axisLabelColor,
             fontFamily: FONT_STACK,
             fontSize: 11,
-            width: 108,
+            width: 118,
             overflow: "truncate",
             formatter: isDonut ? "{b}: {d}%" : "{b}",
           },
           labelLine: {
-            length: 10,
-            length2: 8,
+            length: 8,
+            length2: 6,
           },
           data: spec.categories.map((cat, idx) => ({
             name: cat,
@@ -452,6 +452,7 @@ export function compileChartSpecToEChartsOption(
         : spec.kind === "scatter"
           ? "scatter"
           : "bar";
+    const isComboBar = spec.kind === "combo" && seriesType === "bar" && !spec.kind.includes("horizontal");
 
     const data = ser.values.map((v, cIdx) => {
       const cat = spec.categories[cIdx] ?? v.category;
@@ -492,10 +493,25 @@ export function compileChartSpecToEChartsOption(
       label: {
         show: spec.categories.length <= 6 && seriesType !== "scatter",
         position:
-          spec.kind === "stacked_bar" ? "inside" : isHorizontal ? "right" : "top",
+          spec.kind === "stacked_bar"
+            ? "inside"
+            : isComboBar
+              ? "insideTop"
+              : isHorizontal
+                ? "right"
+                : "top",
+        distance: isLastComboLine ? 10 : isComboBar ? 6 : 5,
+        ...(isLastComboLine
+          ? {
+              backgroundColor: colors.backgroundColor,
+              padding: [1, 4],
+              borderRadius: 3,
+            }
+          : {}),
         fontFamily: FONT_STACK,
         fontSize: 11,
-        color: spec.kind === "stacked_bar" ? "#ffffff" : colors.axisLabelColor,
+        color:
+          spec.kind === "stacked_bar" || isComboBar ? "#ffffff" : colors.axisLabelColor,
       },
       labelLayout: { hideOverlap: true },
       data,
@@ -578,7 +594,7 @@ export function compileChartSpecToEChartsOption(
     grid: {
       left: 72,
       right: hasSecondaryAxis ? 56 : 28,
-      top: spec.series.length > 1 ? 76 : 54,
+      top: spec.series.length > 1 ? 82 : 58,
       bottom: 44,
     },
     xAxis: isHorizontal ? primaryValueAxis : categoryAxis,
